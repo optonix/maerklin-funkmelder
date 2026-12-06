@@ -1,0 +1,214 @@
+#include <unity.h>
+
+#include "funkmelder/node_application.hpp"
+
+#include <cstring>
+#include <vector>
+
+namespace {
+
+class FakeClock : public funkmelder::IClock {
+public:
+  uint32_t millis() const override { return now_; }
+  void advance(uint32_t ms) { now_ += ms; }
+  uint32_t now_ = 0;
+};
+
+class FakeInputs : public funkmelder::IInputSampler {
+public:
+  void read(bool level_high[funkmelder::kMaxChannels]) override {
+    std::memcpy(level_high, levels_, sizeof(levels_));
+  }
+  bool levels_[funkmelder::kMaxChannels] = {true, true, true, true};
+};
+
+class FakeVcc : public funkmelder::ISupplyMonitor {
+public:
+  uint16_t millivolts() const override { return 3300; }
+};
+
+class FakeRadio : public funkmelder::IRadioLink {
+public:
+  bool start(uint8_t, bool) override { return true; }
+  void stop() override { listening_ = false; }
+  bool send(const funkmelder::MacAddress&, const uint8_t* data, std::size_t length) override {
+    if (fail_) {
+      return false;
+    }
+    last_.assign(data, data + length);
+    ++sends_;
+    return true;
+  }
+  bool receive(uint8_t* buffer, std::size_t capacity, std::size_t* out_length,
+               funkmelder::MacAddress* from, int8_t* rssi) override {
+    if (inbox_.empty() || capacity < inbox_.size()) {
+      return false;
+    }
+    std::memcpy(buffer, inbox_.data(), inbox_.size());
+    *out_length = inbox_.size();
+    if (from != nullptr) {
+      *from = from_;
+    }
+    if (rssi != nullptr) {
+      *rssi = -30;
+    }
+    inbox_.clear();
+    return true;
+  }
+
+  std::vector<uint8_t> last_;
+  std::vector<uint8_t> inbox_;
+  funkmelder::MacAddress from_{};
+  int sends_ = 0;
+  bool fail_ = false;
+  bool listening_ = false;
+};
+
+class FakePower : public funkmelder::IPowerManager {
+public:
+  explicit FakePower(FakeClock& clock) : clock_(clock) {}
+  void lightSleep(uint32_t duration_ms, int wakeup_gpio, bool wakeup_level_high) override {
+    last_ms_ = duration_ms;
+    last_gpio_ = wakeup_gpio;
+    last_high_ = wakeup_level_high;
+    ++sleeps_;
+    clock_.advance(duration_ms);
+  }
+  FakeClock& clock_;
+  uint32_t last_ms_ = 0;
+  int last_gpio_ = -2;
+  bool last_high_ = false;
+  int sleeps_ = 0;
+};
+
+struct Env {
+  FakeClock clock;
+  FakeInputs inputs;
+  FakeVcc vcc;
+  FakeRadio radio;
+  FakePower power;
+  funkmelder::NodeApplication app;
+
+  Env(funkmelder::NodeConfig config, funkmelder::MacAddress self)
+      : power(clock),
+        app(config, self, funkmelder::kContactGpios, clock, inputs, vcc, radio, power) {}
+
+  bool pump(int max_steps, int target_sends) {
+    for (int i = 0; i < max_steps && radio.sends_ < target_sends; ++i) {
+      const uint32_t before = clock.millis();
+      app.poll();
+      if (clock.millis() == before) {
+        clock.advance(5);
+      }
+    }
+    return radio.sends_ >= target_sends;
+  }
+};
+
+funkmelder::NodeConfig testConfig() {
+  funkmelder::NodeConfig cfg = funkmelder::defaultNodeConfig();
+  cfg.channel_count = 4;
+  cfg.gateway.bytes[5] = 0x42;
+  cfg.debounce_ms = 30;
+  cfg.release_delay_ms = 100;
+  cfg.heartbeat_ms = 200;
+  cfg.sample_period_ms = 25;
+  cfg.rx_window_ms = 0;
+  cfg.wifi_channel = 1;
+  return cfg;
+}
+
+funkmelder::MacAddress selfMac() {
+  funkmelder::MacAddress mac{};
+  mac.bytes[0] = 0x18;
+  mac.bytes[5] = 0x01;
+  return mac;
+}
+
+}  // namespace
+
+void test_initial_report_then_occupy_and_release_delay() {
+  Env env(testConfig(), selfMac());
+  TEST_ASSERT_TRUE(env.pump(20, 1));
+  funkmelder::DecodedFrame frame;
+  TEST_ASSERT_TRUE(funkmelder::decodeFrame(env.radio.last_.data(), env.radio.last_.size(), frame));
+  TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(funkmelder::PacketType::Occupancy),
+                          static_cast<uint8_t>(frame.type));
+  TEST_ASSERT_EQUAL_UINT8(0x00, frame.occupied_mask);
+
+  env.inputs.levels_[0] = false;
+  TEST_ASSERT_TRUE(env.pump(20, 2));
+  TEST_ASSERT_TRUE(funkmelder::decodeFrame(env.radio.last_.data(), env.radio.last_.size(), frame));
+  TEST_ASSERT_EQUAL_UINT8(0x01, frame.occupied_mask);
+
+  env.inputs.levels_[0] = true;
+  const int sends_before_glitch = env.radio.sends_;
+  env.clock.advance(40);
+  env.app.poll();
+  env.inputs.levels_[0] = false;
+  env.pump(10, sends_before_glitch);
+  TEST_ASSERT_EQUAL_INT(sends_before_glitch, env.radio.sends_);
+
+  env.inputs.levels_[0] = true;
+  TEST_ASSERT_TRUE(env.pump(30, sends_before_glitch + 1));
+  TEST_ASSERT_TRUE(funkmelder::decodeFrame(env.radio.last_.data(), env.radio.last_.size(), frame));
+  TEST_ASSERT_EQUAL_UINT8(0x00, frame.occupied_mask);
+}
+
+void test_heartbeat_without_change() {
+  Env env(testConfig(), selfMac());
+  TEST_ASSERT_TRUE(env.pump(20, 1));
+  TEST_ASSERT_TRUE(env.pump(40, 2));
+  funkmelder::DecodedFrame frame;
+  TEST_ASSERT_TRUE(funkmelder::decodeFrame(env.radio.last_.data(), env.radio.last_.size(), frame));
+  TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(funkmelder::PacketType::Heartbeat),
+                          static_cast<uint8_t>(frame.type));
+  TEST_ASSERT_EQUAL_UINT16(3300, frame.vcc_mv);
+}
+
+void test_unconfigured_node_requests_portal() {
+  funkmelder::NodeConfig cfg = testConfig();
+  cfg.gateway = funkmelder::MacAddress{};
+  Env env(cfg, selfMac());
+  TEST_ASSERT_EQUAL(static_cast<int>(funkmelder::NodeStep::Config),
+                    static_cast<int>(env.app.poll()));
+  TEST_ASSERT_TRUE(env.app.configRequested());
+}
+
+void test_magic_packet_during_rx_window() {
+  funkmelder::NodeConfig cfg = testConfig();
+  cfg.rx_window_ms = 80;
+  cfg.heartbeat_ms = 10000;
+  Env env(cfg, selfMac());
+  TEST_ASSERT_TRUE(env.pump(20, 1));
+  funkmelder::DecodedFrame magic;
+  magic.type = funkmelder::PacketType::EnterConfig;
+  magic.node_id = selfMac();
+  magic.sequence = 1;
+  uint8_t raw[funkmelder::kFrameSize];
+  TEST_ASSERT_TRUE(funkmelder::encodeFrame(magic, raw));
+  env.radio.inbox_.assign(raw, raw + sizeof(raw));
+  TEST_ASSERT_EQUAL(static_cast<int>(funkmelder::NodeStep::Config),
+                    static_cast<int>(env.app.poll()));
+  TEST_ASSERT_TRUE(env.app.configRequested());
+}
+
+int runTests() {
+  UNITY_BEGIN();
+  RUN_TEST(test_initial_report_then_occupy_and_release_delay);
+  RUN_TEST(test_heartbeat_without_change);
+  RUN_TEST(test_unconfigured_node_requests_portal);
+  RUN_TEST(test_magic_packet_during_rx_window);
+  return UNITY_END();
+}
+
+#ifdef ARDUINO
+void setup() {
+  runTests();
+}
+void loop() {}
+#else
+int main() {
+  return runTests();
+}
+#endif
