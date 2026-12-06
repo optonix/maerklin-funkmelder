@@ -1,0 +1,13 @@
+{
+  "name": "funkmelder",
+  "version": "0.1.0",
+  "description": "Hardware-independent protocol, occupancy logic and Z21 R-BUS core for Funkmelder",
+  "keywords": "esp-now,z21,occupancy,model-railway",
+  "license": "MIT",
+  "frameworks": "*",
+  "platforms": "*",
+  "build": {
+    "includeDir": "include",
+    "srcDir": "src"
+  }
+}

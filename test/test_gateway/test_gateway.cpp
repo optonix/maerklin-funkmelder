@@ -1,0 +1,176 @@
+#include <unity.h>
+
+#include "funkmelder/gateway_application.hpp"
+
+#include <cstring>
+#include <vector>
+
+namespace {
+
+class FakeClock : public funkmelder::IClock {
+public:
+  uint32_t millis() const override { return now_; }
+  uint32_t now_ = 1000;
+};
+
+class FakeRadio : public funkmelder::IRadioLink {
+public:
+  bool start(uint8_t, bool) override { return true; }
+  void stop() override {}
+  bool send(const funkmelder::MacAddress& dest, const uint8_t* data, std::size_t length) override {
+    dest_ = dest;
+    sent_.assign(data, data + length);
+    return true;
+  }
+  bool receive(uint8_t* buffer, std::size_t capacity, std::size_t* out_length,
+               funkmelder::MacAddress* from, int8_t* rssi) override {
+    if (inbox_.empty() || capacity < inbox_.size()) {
+      return false;
+    }
+    std::memcpy(buffer, inbox_.data(), inbox_.size());
+    *out_length = inbox_.size();
+    if (from != nullptr) {
+      *from = from_;
+    }
+    if (rssi != nullptr) {
+      *rssi = rssi_;
+    }
+    inbox_.clear();
+    return true;
+  }
+  std::vector<uint8_t> inbox_;
+  std::vector<uint8_t> sent_;
+  funkmelder::MacAddress from_{};
+  funkmelder::MacAddress dest_{};
+  int8_t rssi_ = -55;
+};
+
+class FakeUdp : public funkmelder::IDatagramPort {
+public:
+  bool sendTo(uint32_t ipv4, uint16_t port, const uint8_t* data, std::size_t length) override {
+    Packet packet;
+    packet.ipv4 = ipv4;
+    packet.port = port;
+    packet.data.assign(data, data + length);
+    sent_.push_back(packet);
+    return true;
+  }
+  int recvFrom(uint8_t* buffer, std::size_t capacity, uint32_t* ipv4, uint16_t* port) override {
+    if (inbox_.empty()) {
+      return 0;
+    }
+    const Packet packet = inbox_.front();
+    inbox_.erase(inbox_.begin());
+    if (packet.data.size() > capacity) {
+      return 0;
+    }
+    std::memcpy(buffer, packet.data.data(), packet.data.size());
+    *ipv4 = packet.ipv4;
+    *port = packet.port;
+    return static_cast<int>(packet.data.size());
+  }
+  struct Packet {
+    uint32_t ipv4 = 0;
+    uint16_t port = 0;
+    std::vector<uint8_t> data;
+  };
+  std::vector<Packet> inbox_;
+  std::vector<Packet> sent_;
+};
+
+class FakeStore : public funkmelder::IConfigStore {
+public:
+  bool loadBlob(const char*, uint8_t* buffer, std::size_t capacity,
+                std::size_t* out_length) override {
+    if (!have_ || blob_.size() > capacity) {
+      return false;
+    }
+    std::memcpy(buffer, blob_.data(), blob_.size());
+    *out_length = blob_.size();
+    return true;
+  }
+  bool saveBlob(const char*, const uint8_t* data, std::size_t length) override {
+    blob_.assign(data, data + length);
+    have_ = true;
+    ++saves_;
+    return true;
+  }
+  std::vector<uint8_t> blob_;
+  bool have_ = false;
+  int saves_ = 0;
+};
+
+}  // namespace
+
+void test_radio_occupancy_reaches_subscribed_client() {
+  FakeClock clock;
+  FakeRadio radio;
+  FakeUdp udp;
+  FakeStore store;
+  funkmelder::GatewayApplication app(funkmelder::defaultGatewayConfig(), clock, radio, udp, &store);
+
+  const uint8_t flags[] = {0x08, 0x00, 0x50, 0x00, 0x02, 0x00, 0x00, 0x00};
+  udp.inbox_.push_back({0x0A000001, 50000, std::vector<uint8_t>(flags, flags + sizeof(flags))});
+
+  funkmelder::DecodedFrame frame;
+  frame.type = funkmelder::PacketType::Occupancy;
+  frame.node_id.bytes[5] = 0x77;
+  frame.sequence = 1;
+  frame.channel_count = 4;
+  frame.occupied_mask = 0x01;
+  frame.wifi_channel = 1;
+  uint8_t raw[funkmelder::kFrameSize];
+  TEST_ASSERT_TRUE(funkmelder::encodeFrame(frame, raw));
+  radio.inbox_.assign(raw, raw + sizeof(raw));
+
+  app.poll();
+  TEST_ASSERT_EQUAL_UINT(1, app.registry().usedCount());
+  TEST_ASSERT_TRUE(app.feedback().get(1));
+  TEST_ASSERT_FALSE(udp.sent_.empty());
+  TEST_ASSERT_EQUAL_HEX8(0x80, udp.sent_.back().data[2]);
+  TEST_ASSERT_EQUAL_HEX8(0x01, udp.sent_.back().data[5]);
+  TEST_ASSERT_TRUE(store.saves_ >= 1);
+
+  funkmelder::MacAddress node = frame.node_id;
+  TEST_ASSERT_TRUE(app.requestConfigMode(node));
+  funkmelder::DecodedFrame magic;
+  TEST_ASSERT_TRUE(funkmelder::decodeFrame(radio.sent_.data(), radio.sent_.size(), magic));
+  TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(funkmelder::PacketType::EnterConfig),
+                          static_cast<uint8_t>(magic.type));
+  TEST_ASSERT_TRUE(magic.node_id == node);
+}
+
+void test_manual_mapping_moves_bits() {
+  FakeClock clock;
+  FakeRadio radio;
+  FakeUdp udp;
+  funkmelder::GatewayApplication app(funkmelder::defaultGatewayConfig(), clock, radio, udp,
+                                     nullptr);
+  funkmelder::MacAddress mac{};
+  mac.bytes[5] = 3;
+  TEST_ASSERT_TRUE(app.assignNode(mac, 1, 2, "A"));
+  app.registry().findMutable(mac)->last_mask = 0x01;
+  app.feedback();
+  TEST_ASSERT_TRUE(app.assignNode(mac, 81, 2, "A"));
+  TEST_ASSERT_FALSE(app.feedback().get(1));
+  TEST_ASSERT_TRUE(app.feedback().get(81));
+  TEST_ASSERT_EQUAL_UINT16(81, app.registry().find(mac)->base_address);
+}
+
+int runTests() {
+  UNITY_BEGIN();
+  RUN_TEST(test_radio_occupancy_reaches_subscribed_client);
+  RUN_TEST(test_manual_mapping_moves_bits);
+  return UNITY_END();
+}
+
+#ifdef ARDUINO
+void setup() {
+  runTests();
+}
+void loop() {}
+#else
+int main() {
+  return runTests();
+}
+#endif
