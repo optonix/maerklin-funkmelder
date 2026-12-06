@@ -1,4 +1,5 @@
 #include "portal.hpp"
+#include "version.hpp"
 
 // Reads the internal rail instead of the unconnected TOUT pin.
 ADC_MODE(ADC_VCC);
@@ -27,7 +28,7 @@ funkmelder::MacAddress ownMac() {
 
 void setup() {
   Serial.begin(115200);
-  Serial.println("funkmelder node");
+  Serial.printf("funkmelder node %s\n", FW_VERSION);
   pinMode(funkmelder::kConfigGpio, INPUT_PULLUP);
   delay(30);
   const bool button = digitalRead(funkmelder::kConfigGpio) == LOW;

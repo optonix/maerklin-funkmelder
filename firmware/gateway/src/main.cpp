@@ -1,4 +1,5 @@
 #include "board.hpp"
+#include "version.hpp"
 #include "web.hpp"
 
 namespace {
@@ -16,7 +17,7 @@ funkmelder::StatusSite* g_site = nullptr;
 
 void setup() {
   Serial.begin(115200);
-  Serial.println("funkmelder gateway");
+  Serial.printf("funkmelder gateway %s\n", FW_VERSION);
   g_store.begin();
 
   funkmelder::GatewayConfig config = funkmelder::defaultGatewayConfig();

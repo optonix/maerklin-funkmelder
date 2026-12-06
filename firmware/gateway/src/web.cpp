@@ -1,6 +1,7 @@
 #include "web.hpp"
 
 #include "funkmelder/status_api.hpp"
+#include "version.hpp"
 
 namespace funkmelder {
 
@@ -90,6 +91,9 @@ void StatusSite::handleIndex() {
   page.reserve(6000);
   page += "<!doctype html><meta charset=utf-8><title>Funkmelder Gateway</title>";
   page += "<h1>Funkmelder Gateway</h1>";
+  page += "<p>Firmware ";
+  page += FW_VERSION;
+  page += "</p>";
   page += "<p>Z21-R-BUS UDP 21105, ESP-NOW Kanal ";
   page += String(espnow_channel_);
   page += ". Rueckmeldung only, keine Lokbefehle.</p>";
