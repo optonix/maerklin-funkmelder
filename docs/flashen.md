@@ -57,3 +57,76 @@ hostname=funkmelder-gw
 
 LittleFS wird beim ersten Start formatiert, wenn noch kein Dateisystem da ist.
 Ein separates `pio run -t uploadfs` ist nicht nötig.
+
+## Release schneiden
+
+Ein Git-Tag `v*` startet `.github/workflows/release.yml`. Der Workflow baut Knoten
+und Gateway mit `FW_VERSION` gleich dem Tagnamen und hängt vier Dateien an ein
+GitHub-Release:
+
+| Datei | Inhalt |
+| --- | --- |
+| `funkmelder-node-<tag>.bin` | ESP8266-Image inklusive eboot. Flash an Adresse 0, und dieselbe Datei für OTA im Konfigurationsportal. |
+| `funkmelder-gateway-<tag>-ota.bin` | Nur die ESP32-Anwendung, Adresse `0x10000`. |
+| `funkmelder-gateway-<tag>-full.bin` | Factory-Image: Lücke `0xFF` ab 0, Bootloader `0x1000`, Partitionstabelle `0x8000`, `boot_app0` `0xe000`, Anwendung `0x10000`. Flash an Adresse 0. |
+| `SHA256SUMS.txt` | SHA-256 der drei Images. |
+
+```bash
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+Lokal ohne Tag bleibt die angezeigte Version `dev`. Serielle Konsole und die
+Statusseite des Gateways (sowie das Portal des Knotens) zeigen `FW_VERSION`.
+
+Prüfsummen:
+
+```bash
+sha256sum -c SHA256SUMS.txt
+```
+
+### Knoten, erster Flash über FTDI
+
+DIO, 40 MHz, 4 MB, passend zum Image-Header des ESP-12E-Builds. Gleisspannung
+und Adapter wie oben.
+
+```bash
+esptool.py --chip esp8266 --port /dev/ttyUSB0 --baud 115200 \
+  write_flash --flash_mode dio --flash_freq 40m --flash_size 4MB \
+  0x0 funkmelder-node-v0.1.0.bin
+```
+
+### Knoten, OTA
+
+OTA läuft nur im Konfigurationsportal (GPIO0 beim Start, Access-Point
+`Funkmelder-XXXX`, `192.168.4.1`). Dieselbe Datei wie für den Erstflash:
+
+```bash
+python3 ~/.platformio/packages/framework-arduinoespressif8266/tools/espota.py \
+  -i 192.168.4.1 -f funkmelder-node-v0.1.0.bin
+```
+
+### Gateway, erster Flash
+
+Das WT32-ETH01 hat einen eigenen USB-Seriell-Wandler. PlatformIO schreibt den
+Image-Header als DIO/80 MHz, auch wenn das Board QIO nennt. Das Factory-Image
+ist an Adresse 0 flashbar.
+
+```bash
+esptool.py --chip esp32 --port /dev/ttyUSB0 --baud 460800 \
+  write_flash --flash_mode dio --flash_freq 80m --flash_size 4MB \
+  0x0 funkmelder-gateway-v0.1.0-full.bin
+```
+
+### Gateway, nur die Anwendung
+
+Solange `otadata` auf `app0` zeigt (das ist der Zustand nach dem Factory-Image),
+genügt das App-Image an `0x10000`. Das Gateway hat in diesem Stand keinen
+OTA-Dienst; `-ota.bin` ist das Image für diese Adresse.
+
+```bash
+esptool.py --chip esp32 --port /dev/ttyUSB0 --baud 460800 \
+  write_flash 0x10000 funkmelder-gateway-v0.1.0-ota.bin
+```
+
+Ein Hängen im falschen OTA-Slot behebt das `-full.bin` an Adresse 0.

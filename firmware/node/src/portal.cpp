@@ -1,4 +1,5 @@
 #include "portal.hpp"
+#include "version.hpp"
 
 #include <ArduinoOTA.h>
 #include <ESP8266WebServer.h>
@@ -44,10 +45,11 @@ void runConfigPortal(NodeConfig& config, NodeStore& store) {
 
   ESP8266WebServer server(80);
   server.on("/", HTTP_GET, [&]() {
-    char page[1400];
+    char page[2048];
     std::snprintf(page, sizeof(page),
                   "<!doctype html><meta charset=utf-8><title>Funkmelder</title>"
                   "<h1>Funkmelder einrichten</h1>"
+                  "<p>Firmware %s</p>"
                   "<p>Zugangspunkt <b>%s</b>, Passwort <b>funkmelder</b>. "
                   "OTA ist in diesem Modus aktiv.</p>"
                   "<form method=post action=/save>"
@@ -61,8 +63,8 @@ void runConfigPortal(NodeConfig& config, NodeStore& store) {
                   "Abtastung ms <input name=sample_ms value='%lu' size=4><br>"
                   "Empfangsfenster ms <input name=rx_window_ms value='%lu' size=4><br>"
                   "<button type=submit>Speichern und neu starten</button></form>",
-                  ssid, config.name, config.channel_count, mac_text, config.wifi_channel,
-                  config.debounce_ms, config.release_delay_ms,
+                  FW_VERSION, ssid, config.name, config.channel_count, mac_text,
+                  config.wifi_channel, config.debounce_ms, config.release_delay_ms,
                   static_cast<unsigned long>(config.heartbeat_ms),
                   static_cast<unsigned long>(config.sample_period_ms),
                   static_cast<unsigned long>(config.rx_window_ms));
