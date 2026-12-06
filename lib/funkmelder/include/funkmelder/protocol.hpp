@@ -15,7 +15,7 @@ namespace funkmelder {
 // 3       1     type
 // 4       6     node id (STA MAC)
 // 10      2     sequence
-// 12      1     channel_count (2 or 4; 0 for EnterConfig)
+// 12      1     channel_count (1..4; 0 on beacon/ack/probe)
 // 13      1     flags (reserved, send 0)
 // 14      1     occupied_mask (bit0 = K1, 1 = occupied)
 // 15      1     wifi_channel
@@ -30,7 +30,25 @@ constexpr std::size_t kFrameSize = 24;
 enum class PacketType : uint8_t {
   Occupancy = 1,
   Heartbeat = 2,
-  EnterConfig = 3,
+  EnterConfig = 3,  // unsigned legacy; nodes ignore it
+  Beacon = 4,
+  Ack = 5,
+  Probe = 6,
+  AuthCommand = 7,
+};
+
+constexpr std::size_t kAirCapacity = 64;
+constexpr std::size_t kCommandFrameSize = 48;
+constexpr std::size_t kCommandMacLength = 16;
+constexpr uint8_t kCommandEnterConfig = 1;
+constexpr uint8_t kCommandSetChannels = 2;
+
+struct AuthCommand {
+  MacAddress target{};
+  uint16_t sequence = 0;
+  uint8_t command = kCommandEnterConfig;
+  uint8_t argument = 0;
+  uint32_t nonce = 0;
 };
 
 #pragma pack(push, 1)
@@ -67,5 +85,12 @@ struct DecodedFrame {
 
 bool encodeFrame(const DecodedFrame& frame, uint8_t out[kFrameSize]);
 bool decodeFrame(const uint8_t* data, std::size_t length, DecodedFrame& out);
+
+// Authenticated command. HMAC-SHA256 (first 16 bytes) over the header, keyed by
+// the installation secret. An empty secret never verifies.
+bool encodeAuthCommand(const AuthCommand& command, const char* secret,
+                       uint8_t out[kCommandFrameSize]);
+bool decodeAuthCommand(const uint8_t* data, std::size_t length, const char* secret,
+                       AuthCommand& out);
 
 }  // namespace funkmelder

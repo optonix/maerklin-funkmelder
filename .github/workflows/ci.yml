@@ -20,6 +20,6 @@ jobs:
       - name: Install PlatformIO
         run: pip install platformio
       - name: Build node and gateway
-        run: pio run -e node -e gateway
+        run: pio run -e node -e gateway_esp32dev -e gateway
       - name: Native tests
         run: pio test -e native

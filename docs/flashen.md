@@ -31,7 +31,7 @@ pio device monitor -e node
 
 Der Knoten spannt beim ersten Start, oder wenn GPIO0 beim Boot Low ist, den
 Access-Point `Funkmelder-XXXX` auf. Passwort: `funkmelder`. Im Browser
-`192.168.4.1`: Name, Kanalzahl 2 oder 4, Gateway-MAC, ESP-NOW-Kanal. Speichern
+`192.168.4.1`: Name, Kanalzahl 1 bis 4, optional die Gateway-MAC, Schlüssel. Speichern
 startet neu in den Meldebetrieb.
 
 OTA (`ArduinoOTA`) läuft nur in diesem Portal, nicht im Schlafzyklus.
@@ -67,8 +67,10 @@ GitHub-Release:
 | Datei | Inhalt |
 | --- | --- |
 | `funkmelder-node-<tag>.bin` | ESP8266-Image inklusive eboot. Flash an Adresse 0, und dieselbe Datei für OTA im Konfigurationsportal. |
-| `funkmelder-gateway-<tag>-ota.bin` | Nur die ESP32-Anwendung, Adresse `0x10000`. |
-| `funkmelder-gateway-<tag>-full.bin` | Factory-Image: Lücke `0xFF` ab 0, Bootloader `0x1000`, Partitionstabelle `0x8000`, `boot_app0` `0xe000`, Anwendung `0x10000`. Flash an Adresse 0. |
+| `funkmelder-gateway-<tag>-ota.bin` | WT32-ETH01, nur die Anwendung, Adresse `0x10000`. |
+| `funkmelder-gateway-<tag>-full.bin` | WT32-ETH01 Factory-Image (DIO, 80 MHz), Flash an Adresse 0. |
+| `funkmelder-gateway-esp32dev-<tag>-ota.bin` | ESP32-DevKitC, nur die Anwendung, Adresse `0x10000`. |
+| `funkmelder-gateway-esp32dev-<tag>-full.bin` | ESP32-DevKitC Factory-Image (DIO, 40 MHz), Flash an Adresse 0. |
 | `SHA256SUMS.txt` | SHA-256 der drei Images. |
 
 ```bash

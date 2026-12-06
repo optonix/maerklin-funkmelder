@@ -1,5 +1,10 @@
 #include "funkmelder/gateway_application.hpp"
 
+#include "funkmelder/sha256.hpp"
+
+#include <cstdio>
+#include <cstring>
+
 namespace funkmelder {
 namespace {
 
@@ -9,7 +14,11 @@ constexpr char kRegistryKey[] = "registry";
 
 GatewayApplication::GatewayApplication(GatewayConfig config, IClock& clock, IRadioLink& radio,
                                        IDatagramPort& udp, IConfigStore* store)
-    : config_(config), clock_(clock), radio_(radio), udp_(udp), store_(store) {}
+    : config_(config), clock_(clock), radio_(radio), udp_(udp), store_(store) {
+  beacons_.setChannel(config_.espnow_channel == 0 ? kDefaultWifiChannel : config_.espnow_channel,
+                      0);
+  learn_.start(0);
+}
 
 void GatewayApplication::loadRegistry() {
   if (store_ == nullptr) {
@@ -64,20 +73,47 @@ void GatewayApplication::poll() {
                            feedback_);
   }
   server_.expire(clock_.millis());
+  registry_.setAutoLearn(learn_.enabled(clock_.millis()));
 
   for (;;) {
     std::size_t length = 0;
     MacAddress from{};
     int8_t rssi = 0;
-    if (!radio_.receive(buffer, kFrameSize, &length, &from, &rssi)) {
+    if (!radio_.receive(buffer, kAirCapacity, &length, &from, &rssi)) {
       break;
     }
     DecodedFrame frame;
     if (!decodeFrame(buffer, length, frame)) {
       continue;
     }
+    if (frame.type == PacketType::Probe) {
+      const bool known = registry_.find(frame.node_id) != nullptr;
+      if (known || learn_.enabled(clock_.millis())) {
+        DecodedFrame beacon;
+        fillBeacon(beacon, frame.sequence);
+        uint8_t bytes[kFrameSize];
+        if (encodeFrame(beacon, bytes)) {
+          radio_.send(frame.node_id, bytes, kFrameSize);
+        }
+      }
+      continue;
+    }
+    if (frame.type == PacketType::Occupancy || frame.type == PacketType::Heartbeat) {
+      replyToNode(frame.node_id, frame.sequence, clock_.millis());
+    }
     const ApplyResult result = registry_.apply(frame, rssi, clock_.millis(), feedback_);
     publish(result.changed_groups);
+  }
+
+  if (beacons_.due(clock_.millis())) {
+    DecodedFrame beacon;
+    fillBeacon(beacon, ++config_sequence_);
+    uint8_t bytes[kFrameSize];
+    MacAddress broadcast{};
+    std::memset(broadcast.bytes, 0xFF, 6);
+    if (encodeFrame(beacon, bytes) && radio_.send(broadcast, bytes, kFrameSize)) {
+      beacons_.noteSent(clock_.millis());
+    }
   }
 
   Z21Outbound outbound;
@@ -142,17 +178,148 @@ bool GatewayApplication::forgetNode(const MacAddress& mac) {
   return true;
 }
 
-bool GatewayApplication::requestConfigMode(const MacAddress& node) {
-  DecodedFrame frame;
-  frame.type = PacketType::EnterConfig;
-  frame.node_id = node;
-  frame.sequence = ++config_sequence_;
-  frame.wifi_channel = config_.espnow_channel;
+void GatewayApplication::setSharedSecret(const char* secret) {
+  if (secret == nullptr) {
+    config_.secret[0] = '\0';
+    return;
+  }
+  std::snprintf(config_.secret, sizeof(config_.secret), "%s", secret);
+}
+
+void GatewayApplication::observeChannel(uint8_t channel, uint32_t now_ms) {
+  beacons_.setChannel(channel, now_ms);
+  config_.espnow_channel = beacons_.channel();
+}
+
+void GatewayApplication::fillBeacon(DecodedFrame& beacon, uint16_t sequence) const {
+  beacon = DecodedFrame{};
+  beacon.type = PacketType::Beacon;
+  beacon.node_id = self_;
+  beacon.wifi_channel = beacons_.channel();
+  beacon.sequence = sequence;
+  beacon.uptime_ms = installationId(config_.secret);
+}
+
+bool GatewayApplication::enqueueOrder(const MacAddress& node, uint8_t command, uint8_t argument,
+                                      uint32_t now_ms) {
+  if (config_.secret[0] == '\0' || node.isZero()) {
+    return false;
+  }
+  RadioOrder* slot = nullptr;
+  for (RadioOrder& order : orders_) {
+    if (order.used && order.mac == node) {
+      slot = &order;
+      break;
+    }
+    if (!order.used && slot == nullptr) {
+      slot = &order;
+    }
+  }
+  if (slot == nullptr) {
+    slot = &orders_[0];
+  }
+  slot->used = true;
+  slot->mac = node;
+  slot->command = command;
+  slot->argument = argument;
+  slot->until_ms = now_ms + 180000u;
+  return true;
+}
+
+bool GatewayApplication::sendOrder(const RadioOrder& order, uint16_t sequence, uint32_t nonce) {
+  AuthCommand command;
+  command.target = order.mac;
+  command.sequence = sequence;
+  command.command = order.command;
+  command.argument = order.argument;
+  command.nonce = nonce;
+  uint8_t bytes[kCommandFrameSize];
+  if (!encodeAuthCommand(command, config_.secret, bytes)) {
+    return false;
+  }
+  return radio_.send(order.mac, bytes, kCommandFrameSize);
+}
+
+bool GatewayApplication::replyToNode(const MacAddress& node, uint16_t sequence, uint32_t now_ms) {
+  for (RadioOrder& order : orders_) {
+    if (!order.used || !(order.mac == node)) {
+      continue;
+    }
+    if (now_ms >= order.until_ms) {
+      order.used = false;
+      break;
+    }
+    if (sendOrder(order, sequence, now_ms)) {
+      order.used = false;
+      return true;
+    }
+  }
+  DecodedFrame ack;
+  ack.type = PacketType::Ack;
+  ack.node_id = node;
+  ack.sequence = sequence;
+  ack.wifi_channel = beacons_.channel();
   uint8_t bytes[kFrameSize];
-  if (!encodeFrame(frame, bytes)) {
+  if (!encodeFrame(ack, bytes)) {
     return false;
   }
   return radio_.send(node, bytes, kFrameSize);
+}
+
+bool GatewayApplication::requestConfigMode(const MacAddress& node) {
+  const uint32_t now = clock_.millis();
+  if (!enqueueOrder(node, kCommandEnterConfig, 0, now)) {
+    return false;
+  }
+  for (const RadioOrder& order : orders_) {
+    if (order.used && order.mac == node) {
+      sendOrder(order, ++config_sequence_, now);
+      return true;
+    }
+  }
+  return false;
+}
+
+bool GatewayApplication::setNodeChannels(const MacAddress& mac, uint8_t count) {
+  if (config_.secret[0] == '\0' || !validInputCount(count)) {
+    return false;
+  }
+  const NodeRecord* existing = registry_.find(mac);
+  if (existing == nullptr) {
+    return false;
+  }
+  const uint8_t old_mask = existing->last_mask;
+  const NodeRegistry::ResizeOutcome moved = registry_.resize(mac, count);
+  if (moved.result == NodeRegistry::Resize::Rejected) {
+    return false;
+  }
+  uint8_t groups = 0;
+  clearRange(moved.old_base, moved.old_count, groups);
+  NodeRecord* node = registry_.findMutable(mac);
+  if (node == nullptr) {
+    return false;
+  }
+  const uint8_t keep = static_cast<uint8_t>((1u << node->channel_count) - 1u);
+  node->last_mask = static_cast<uint8_t>(old_mask & keep);
+  for (uint8_t i = 0; i < node->channel_count; ++i) {
+    const uint16_t address = static_cast<uint16_t>(node->base_address + i);
+    if (feedback_.set(address, (node->last_mask & (1u << i)) != 0)) {
+      groups = static_cast<uint8_t>(groups | (1u << FeedbackModel::groupOf(address)));
+    }
+  }
+  publish(groups);
+  persist();
+  const uint32_t now = clock_.millis();
+  if (!enqueueOrder(mac, kCommandSetChannels, count, now)) {
+    return false;
+  }
+  for (const RadioOrder& order : orders_) {
+    if (order.used && order.mac == mac) {
+      sendOrder(order, ++config_sequence_, now);
+      break;
+    }
+  }
+  return true;
 }
 
 }  // namespace funkmelder

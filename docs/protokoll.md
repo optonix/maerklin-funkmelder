@@ -21,8 +21,14 @@ geprüft werden.
 
 Weitere Grenzen:
 
-- 160 Eingänge pro Gateway. Ein Knoten mit 4 Kanälen belegt 4 aufeinanderfolgende
-  Adressen. Bei dichten 4-Kanal-Knoten sind das 40 Knoten, bei 2 Kanälen 80.
+- 160 Eingänge pro Gateway. Jeder Knoten belegt genau so viele aufeinanderfolgende
+  Adressen, wie er aktive Eingänge hat (1 bis 4, Standard 1 = nur K1). Mit einem
+  Eingang sind das 160 Knoten. Ungenutzte Eingänge werden nicht abgetastet und
+  nicht gemeldet.
+- Verkleinern der Kanalzahl behält die Basisadresse und gibt die hinteren
+  Adressen frei. Vergrößern verlängert den Block, wenn dahinter frei ist, sonst
+  zieht der Knoten auf den ersten freien Block um. Geht das nicht ohne
+  Überlappung, bleibt die alte Belegung.
 - Das Gateway fährt keine Loks. `LAN_X`-Fahr- und Schaltbefehle bekommen
   `LAN_X_UNKNOWN_COMMAND` (`0x61 0x82`, XOR `0xE3`).
 - Track-Power-Flags sind lokal im Emulator. Sie schalten die ECoS nicht.
@@ -67,7 +73,7 @@ verschieben. Überlappende Blöcke werden abgelehnt.
 | 3 | 1 | Typ: 1 Belegung, 2 Heartbeat, 3 EnterConfig |
 | 4 | 6 | Knoten-ID, STA-MAC |
 | 10 | 2 | Sequenznummer |
-| 12 | 1 | Kanalzahl 2 oder 4, bei EnterConfig 0 |
+| 12 | 1 | Kanalzahl 1 bis 4, sonst 0 |
 | 13 | 1 | Flags, reserviert 0 |
 | 14 | 1 | Belegungsmaske, Bit 0 = K1, 1 = belegt |
 | 15 | 1 | ESP-NOW-Kanal, den der Knoten benutzt |
@@ -75,9 +81,38 @@ verschieben. Überlappende Blöcke werden abgelehnt.
 | 18 | 4 | Uptime in ms |
 | 22 | 2 | CRC |
 
-`EnterConfig` trägt im Feld Knoten-ID die **Ziel-MAC**. Der Knoten reagiert nur
-auf die eigene Adresse und nur, solange das Empfangsfenster offen ist.
-Es gibt in Version 1 keine Verschlüsselung und keine Quittung.
+Zusätzliche Typen im selben 24-Byte-Rahmen:
+
+| Typ | Wert | Richtung | Bedeutung |
+| --- | --- | --- | --- |
+| Beacon | 4 | Gateway, Broadcast oder Unicast | Kanal in `wifi_channel`, Absender-MAC des Gateways, `uptime_ms` ist die Installationskennung (nicht die Laufzeit) |
+| Ack | 5 | Gateway an Knoten | `sequence` wiederholt die Anfrage, `node_id` ist der Knoten, `wifi_channel` der Routerkanal |
+| Probe | 6 | Knoten, Broadcast | Kanalsuche. Das Gateway antwortet mit einem Unicast-Beacon |
+
+ESP-NOW hat auf Unicast eine MAC-Quittung des Funkchips. Die reicht nicht für die
+Kanalsuche (Broadcast-Probes werden nicht quittiert) und nicht dafür, dem Knoten
+den Kanal des Routers zu nennen. Deshalb gibt es die Ack- und Beacon-Rahmen.
+
+### Signierter Befehl
+
+48 Byte, Typ 7 (`AuthCommand`). HMAC-SHA256 über die ersten 18 Byte, die ersten
+16 Byte des HMAC stehen ab Offset 18. CRC-16 über die ersten 46 Byte.
+
+| Offset | Inhalt |
+| --- | --- |
+| 4 | Ziel-MAC des Knotens |
+| 10 | Sequenz |
+| 12 | Befehl: `1` Portal, `2` Kanalzahl setzen |
+| 13 | Argument, bei Befehl 2 die neue Kanalzahl 1…4 |
+| 14 | Nonce, Millisekunden des Gateways |
+| 18 | 16 Byte HMAC |
+| 46 | CRC |
+
+Der Schlüssel ist das Installationsgeheimnis (NVS am Gateway, `secret=` am
+Knoten). Ein leerer Schlüssel signiert nichts und prüft nichts. Ein unsigniertes
+`EnterConfig` (Typ 3) wird vom Knoten ignoriert. Der Befehl geht sofort los und
+wird erneut als Antwort auf den nächsten Heartbeat, die nächste Belegung oder
+einen Probe desselben Knotens gesendet, höchstens 3 Minuten lang.
 
 Belegung und Heartbeat tragen dieselbe absolute Maske. Eine Wiederholung derselben
 Sequenznummer ändert den Zustand nicht. Eine Lücke erhöht nur den Zähler `gaps`

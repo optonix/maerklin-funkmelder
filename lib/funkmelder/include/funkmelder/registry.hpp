@@ -9,7 +9,7 @@
 
 namespace funkmelder {
 
-constexpr std::size_t kMaxNodes = 80;
+constexpr std::size_t kMaxNodes = 160;
 constexpr std::size_t kRegistryRecordBytes = 38;
 constexpr std::size_t kRegistryStoreBytes = 2 + kMaxNodes * kRegistryRecordBytes;
 
@@ -46,6 +46,22 @@ public:
   bool assign(const MacAddress& mac, uint16_t base_address, uint8_t channel_count,
               const char* name);
   bool remove(const MacAddress& mac);
+  void setAutoLearn(bool enabled) { auto_learn_ = enabled; }
+  bool autoLearn() const { return auto_learn_; }
+
+  // Shrink keeps the base address and frees the tail.
+  // Grow extends in place when the following addresses are free, otherwise
+  // moves the node to the first free block. Overlap or a full bus rejects
+  // and leaves the record unchanged.
+  enum class Resize : uint8_t { Unchanged, Shrunk, Extended, Relocated, Rejected };
+  struct ResizeOutcome {
+    Resize result = Resize::Rejected;
+    uint16_t old_base = 0;
+    uint8_t old_count = 0;
+    uint16_t new_base = 0;
+    uint8_t new_count = 0;
+  };
+  ResizeOutcome resize(const MacAddress& mac, uint8_t new_count);
 
   const NodeRecord* find(const MacAddress& mac) const;
   NodeRecord* findMutable(const MacAddress& mac);
@@ -54,7 +70,7 @@ public:
   }
 
   std::size_t usedCount() const;
-  uint16_t findFreeBase(uint8_t channel_count) const;
+  uint16_t findFreeBase(uint8_t channel_count, const NodeRecord* ignore = nullptr) const;
 
   void restoreFeedback(FeedbackModel& feedback) const;
 
@@ -71,6 +87,7 @@ private:
 
   NodeRecord nodes_[kMaxNodes]{};
   bool dirty_ = false;
+  bool auto_learn_ = true;
 };
 
 }  // namespace funkmelder

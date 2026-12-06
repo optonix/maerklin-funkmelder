@@ -24,48 +24,49 @@ flowchart TB
     StoreN --> Policy
     Portal --> StoreN
   end
-  subgraph gw [Gateway ESP32 WT32-ETH01]
-    RadioG[RadioReceiver]
+  subgraph gw [Gateway ESP32 im Heim-WLAN]
+    RadioG[RadioReceiver und Beacon]
     Reg[NodeRegistry]
     Fb[FeedbackModel 160 Bit]
     Z21[Z21Server UDP 21105]
-    Eth[EthernetManager]
-    Web[Statusseite und REST]
-    RadioG --> Reg --> Fb --> Z21 --> Eth
-    Web --> Reg
+    Sta[WLAN-STA zum Router]
+    Web[Statusseite, REST, OTA]
+    RadioG --> Reg --> Fb --> Z21 --> Sta
+    Web --> Sta
   end
-  RadioN -->|Änderung oder Heartbeat| RadioG
-  Eth --> Software[iTrain oder Rocrail]
+  RadioN -->|Änderung, Heartbeat, Probe| RadioG
+  RadioG -->|Ack, Beacon, signierter Befehl| RadioN
+  Sta --> Software[iTrain oder Rocrail]
 ```
 
 Die Klassen in `lib/funkmelder` kennen keine GPIOs und kein UDP. Firmware und Tests
 hängen dieselben Schnittstellen (`IClock`, `IInputSampler`, `IRadioLink`,
 `IPowerManager`, `IDatagramPort`, `IConfigStore`) an echte Treiber oder an Fakes.
 
-## ESP-NOW und Ethernet
+## WLAN und ESP-NOW
 
-ESP-NOW und WLAN teilen sich **ein** Funkteil und damit **einen** Kanal.
+Am Anlagenplatz gibt es kein Ethernet. Das Standard-Gateway (`gateway_esp32dev`,
+ESP32-DevKitC / WROOM-32) ist eine WLAN-Station am Heimrouter. Z21, Statusseite
+und ArduinoOTA laufen über diese Verbindung. ESP-NOW nutzt **denselben** Kanal
+wie der Router, weil das Funkteil nur einen Kanal gleichzeitig kann. Details und
+die Einrichtung stehen in [wlan.md](wlan.md).
 
-- Knoten und Gateway müssen denselben Kanal benutzen. Voreinstellung ist Kanal 1,
-  gespeichert in der Knotendatei und in `/gateway.cfg`.
-- Das Gateway hängt im Normalfall nur an Ethernet. Der LAN8720 belegt den WLAN-Kanal
-  nicht. Nach `esp_now_init()` setzt die Firmware den Kanal erneut, weil der ESP32
-  ihn sonst auf 1 zurücksetzen kann.
-- Ein Infrastruktur-Access-Point zwingt den Funk auf dessen Kanal. Der optionale
-  WLAN-Fallback des Gateways tut genau das und schreibt den tatsächlichen Kanal ins
-  Log. Alle Knoten müssen dann auf diesen Kanal umgestellt werden. Für den Dauerbetrieb
-  ist Ethernet der vorgesehene Weg.
-- Nach Light-Sleep ist das ESP8266-Funkteil aus. Vor jedem Senden initialisiert der
-  Knoten ESP-NOW neu und setzt den gespeicherten Kanal. Sonst sendet er nach dem
-  Aufwachen auf Kanal 1.
-- Es gibt keine Quittung. Der Zustand im Paket ist absolut (Maske, nicht Delta).
-  Ein verlorenes Paket heilt der nächste Heartbeat. Sequenznummern zählen Lücken nur
-  für die Diagnose.
+- Das Gateway sendet etwa alle 2 s ein Beacon mit dem aktuellen Kanal und sofort
+  noch einmal, wenn der Router den Kanal wechselt.
+- Auf Occupancy und Heartbeat antwortet es mit einem Ack. Eine ausstehende
+  Konfigurationsanforderung ersetzt das Ack durch den signierten Befehl; der
+  Knoten hört in dem Moment, weil er auf die Antwort wartet.
+- Fehlen drei Antworten, tastet der Knoten die Kanäle 1 bis 13 ab (zuerst den
+  zuletzt guten), jeweils mit einem kurzen Probe. Danach wartet er länger, bis
+  höchstens 5 Minuten, und versucht es erneut. Der gefundene Kanal wird ins
+  LittleFS geschrieben.
+- Der Router sollte auf einen festen Kanal 1, 6 oder 11 gestellt werden.
+- Nach Light-Sleep setzt der Knoten den gespeicherten Kanal neu, bevor er sendet.
+- Ein WT32-ETH01 bleibt als optionale Umgebung `gateway` baubar. Dort ist der
+  ESP-NOW-Kanal fest, weil kein Router den Kanal vorgibt.
 
-Der Knoten hört nicht dauernd. Nach der ersten Meldung und nach jedem Heartbeat
-öffnet er ein kurzes Empfangsfenster (Voreinstellung 80 ms). Nur darin kommt das
-Magic-Paket `EnterConfig` an. Sofort in den Konfigurationsmodus geht es am
-zuverlässigsten über GPIO0 beim Start.
+GPIO0 beim Start öffnet das Knotenportal ohne Zeitlimit. Der Funkbefehl öffnet
+dasselbe Portal für 5 Minuten und startet danach neu in den Normalbetrieb.
 
 ## Strom
 
@@ -115,7 +116,6 @@ Mehr Melder bedeuten ein weiteres Gateway mit eigener IP.
 
 ## Was die Tests abdecken
 
-`pio test -e native` prüft Entprellung, Abfallverzögerung, Frame-CRC, Knotenablauf
-(Belegen, kurze Unterbrechung, Heartbeat, Magic-Paket), Register, die
-R-BUS-Bitbelegung aus der Z21-Spezifikation und den Weg vom Funkframe bis zum
-UDP-Datagramm an einen Client mit gesetztem Broadcast-Flag.
+`pio test -e native` prüft Entprellung, Abfallverzögerung, Frame-CRC, Knotenablauf,
+Kanal-Scan, HMAC der Fernbedienung, Register, die R-BUS-Bitbelegung aus der
+Z21-Spezifikation und den Weg vom Funkframe bis zum UDP-Datagramm.

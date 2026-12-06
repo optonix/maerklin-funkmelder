@@ -14,6 +14,8 @@ void StatusSite::begin() {
   server_.on("/api/feedback", HTTP_GET, [this]() { handleFeedback(); });
   server_.on("/api/nodes", HTTP_POST, [this]() { handleAssign(); });
   server_.on("/api/config", HTTP_POST, [this]() { handleConfig(); });
+  server_.on("/api/channels", HTTP_POST, [this]() { handleChannels(); });
+  server_.on("/api/learn", HTTP_POST, [this]() { handleLearn(); });
   server_.begin();
 }
 
@@ -70,6 +72,28 @@ void StatusSite::handleAssign() {
   server_.send(ok ? 200 : 409, "text/plain; charset=utf-8", ok ? "ok" : "Konflikt oder voll");
 }
 
+void StatusSite::handleChannels() {
+  MacAddress mac{};
+  if (!parseMac(server_.arg("mac").c_str(), mac)) {
+    server_.send(400, "text/plain; charset=utf-8", "MAC fehlt");
+    return;
+  }
+  const int count = server_.arg("channels").toInt();
+  if (count < 1 || count > 4) {
+    server_.send(400, "text/plain; charset=utf-8", "Kanalzahl 1 bis 4");
+    return;
+  }
+  const bool ok = app_.setNodeChannels(mac, static_cast<uint8_t>(count));
+  server_.send(ok ? 200 : 409, "text/plain; charset=utf-8",
+               ok ? "Kanalzahl gemerkt, wird beim naechsten Kontakt gesendet" : "nicht moeglich");
+}
+
+void StatusSite::handleLearn() {
+  const bool on = server_.arg("on") != "0";
+  app_.forceLearn(on);
+  server_.send(200, "text/plain; charset=utf-8", on ? "Lernen an" : "Lernen aus");
+}
+
 void StatusSite::handleConfig() {
   MacAddress mac{};
   if (!parseMac(server_.arg("mac").c_str(), mac)) {
@@ -95,7 +119,7 @@ void StatusSite::handleIndex() {
   page += FW_VERSION;
   page += "</p>";
   page += "<p>Z21-R-BUS UDP 21105, ESP-NOW Kanal ";
-  page += String(espnow_channel_);
+  page += String(app_.config().espnow_channel);
   page += ". Rueckmeldung only, keine Lokbefehle.</p>";
   page += "<h2>Knoten</h2><pre>";
   page += nodes;
@@ -113,10 +137,22 @@ void StatusSite::handleIndex() {
       "<form method=post action=/api/nodes>"
       "MAC <input name=mac size=20> <input type=hidden name=forget value=1>"
       "<button>Vergessen</button></form>";
+  const bool learnEnabled = app_.learnEnabled(millis());
   page +=
       "<form method=post action=/api/config>"
       "MAC <input name=mac size=20> "
       "<button>Konfigmodus anfordern</button></form>";
+  page +=
+      "<form method=post action=/api/channels>"
+      "MAC <input name=mac size=20> Kanaele <input name=channels value=1 size=2> "
+      "<button>Kanalzahl senden</button></form>";
+  page += learnEnabled ? "<p>Lernmodus an.</p>" : "<p>Lernmodus aus.</p>";
+  page +=
+      "<form method=post action=/api/learn>"
+      "<input type=hidden name=on value=1><button>Lernen einschalten</button></form>";
+  page +=
+      "<form method=post action=/api/learn>"
+      "<input type=hidden name=on value=0><button>Lernen ausschalten</button></form>";
   server_.send(200, "text/html; charset=utf-8", page);
 }
 

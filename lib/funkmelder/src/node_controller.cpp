@@ -8,8 +8,8 @@ NodeController::NodeController(NodeConfig config, MacAddress self) : self_(self)
 
 void NodeController::setConfig(const NodeConfig& config) {
   config_ = config;
-  if (config_.channel_count != 2 && config_.channel_count != 4) {
-    config_.channel_count = 2;
+  if (!validInputCount(config_.channel_count)) {
+    config_.channel_count = 1;
   }
   if (config_.sample_period_ms < kMinSleepMs) {
     config_.sample_period_ms = kDefaultSampleMs;
@@ -80,8 +80,12 @@ void NodeController::suggestWake(const bool raw_high[kMaxChannels], NodeDecision
 NodeDecision NodeController::tick(uint32_t now_ms, const bool raw_high[kMaxChannels],
                                   bool magic_config, uint16_t vcc_mv) {
   NodeDecision decision;
-  if (magic_config || !config_.configured()) {
+  if (magic_config) {
     decision.enter_config = true;
+    return decision;
+  }
+  if (!config_.configured()) {
+    decision.sleep_ms = config_.sample_period_ms;
     return decision;
   }
 

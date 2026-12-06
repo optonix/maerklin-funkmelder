@@ -1,10 +1,12 @@
 #include "funkmelder/occupancy.hpp"
 
+#include "funkmelder/config.hpp"
+
 namespace funkmelder {
 
 void OccupancyState::setChannelCount(uint8_t count) {
-  if (count != 2 && count != 4) {
-    count = 2;
+  if (!validInputCount(count)) {
+    count = 1;
   }
   count_ = count;
   const uint8_t keep = static_cast<uint8_t>((1u << count_) - 1u);

@@ -17,52 +17,38 @@ PACKAGES="${PLATFORMIO_CORE_DIR:-${HOME}/.platformio}/packages"
 ESPTOOL="${PACKAGES}/tool-esptoolpy/esptool.py"
 BOOT_APP0="${PACKAGES}/framework-arduinoespressif32/tools/partitions/boot_app0.bin"
 NODE_BIN="${ROOT}/.pio/build/node/firmware.bin"
-GW_APP="${ROOT}/.pio/build/gateway/firmware.bin"
-GW_BOOT="${ROOT}/.pio/build/gateway/bootloader.bin"
-GW_PART="${ROOT}/.pio/build/gateway/partitions.bin"
 OUT="${ROOT}/dist"
-
-for need in "${ESPTOOL}" "${BOOT_APP0}" "${NODE_BIN}" "${GW_APP}" "${GW_BOOT}" "${GW_PART}"; do
-  if [[ ! -f "${need}" ]]; then
-    echo "missing ${need}" >&2
-    echo "run: FW_VERSION=${TAG} pio run -e node -e gateway" >&2
-    exit 1
-  fi
-done
-
 mkdir -p "${OUT}"
-NODE_OUT="${OUT}/funkmelder-node-${TAG}.bin"
-OTA_OUT="${OUT}/funkmelder-gateway-${TAG}-ota.bin"
-FULL_OUT="${OUT}/funkmelder-gateway-${TAG}-full.bin"
 
-cp "${NODE_BIN}" "${NODE_OUT}"
-cp "${GW_APP}" "${OTA_OUT}"
-
-python3 "${ESPTOOL}" --chip esp32 merge_bin \
-  --flash_mode dio \
-  --flash_freq 80m \
-  --flash_size 4MB \
-  --target-offset 0x0 \
-  --output "${FULL_OUT}" \
-  0x1000 "${GW_BOOT}" \
-  0x8000 "${GW_PART}" \
-  0xe000 "${BOOT_APP0}" \
-  0x10000 "${GW_APP}"
-
-(
-  cd "${OUT}"
-  sha256sum \
-    "funkmelder-node-${TAG}.bin" \
-    "funkmelder-gateway-${TAG}-ota.bin" \
-    "funkmelder-gateway-${TAG}-full.bin" \
-    > SHA256SUMS.txt
-)
-
-python3 - "${GW_BOOT}" "${GW_PART}" "${BOOT_APP0}" "${GW_APP}" "${FULL_OUT}" <<'PY'
+package_gateway() {
+  local env="$1" mode="$2" freq="$3" prefix="$4"
+  local app="${ROOT}/.pio/build/${env}/firmware.bin"
+  local boot="${ROOT}/.pio/build/${env}/bootloader.bin"
+  local part="${ROOT}/.pio/build/${env}/partitions.bin"
+  local ota="${OUT}/${prefix}-ota.bin"
+  local full="${OUT}/${prefix}-full.bin"
+  for need in "${app}" "${boot}" "${part}"; do
+    if [[ ! -f "${need}" ]]; then
+      echo "missing ${need}" >&2
+      exit 1
+    fi
+  done
+  cp "${app}" "${ota}"
+  python3 "${ESPTOOL}" --chip esp32 merge_bin \
+    --flash_mode "${mode}" \
+    --flash_freq "${freq}" \
+    --flash_size 4MB \
+    --target-offset 0x0 \
+    --output "${full}" \
+    0x1000 "${boot}" \
+    0x8000 "${part}" \
+    0xe000 "${BOOT_APP0}" \
+    0x10000 "${app}"
+  python3 - "${boot}" "${part}" "${BOOT_APP0}" "${app}" "${full}" "${prefix}" <<'PY'
 import sys
 from pathlib import Path
-
-boot, part, app0, app, full = [Path(p).read_bytes() for p in sys.argv[1:]]
+boot, part, app0, app, full = [Path(p).read_bytes() for p in sys.argv[1:6]]
+name = sys.argv[6]
 checks = (
     (0x0, b"\xff" * 16, "leading pad"),
     (0x1000, boot[:8], "bootloader"),
@@ -70,14 +56,37 @@ checks = (
     (0xE000, app0[:8], "boot_app0"),
     (0x10000, app[:8], "application"),
 )
-for offset, expect, name in checks:
+for offset, expect, label in checks:
     got = full[offset : offset + len(expect)]
     if got != expect:
-        raise SystemExit(f"{name} mismatch at {offset:#x}: {got.hex()} != {expect.hex()}")
-    print(f"ok {name} at {offset:#x}")
+        raise SystemExit(f"{name} {label} mismatch at {offset:#x}")
 if full[0x1000] != 0xE9 or full[0x10000] != 0xE9:
-    raise SystemExit("ESP image magic missing")
-print(f"factory image {len(full)} bytes, flash at 0x0")
+    raise SystemExit(f"{name} image magic missing")
+print(f"ok {name} factory {len(full)} bytes at 0x0 ({sys.argv[2] and ''})")
 PY
+}
+
+if [[ ! -f "${ESPTOOL}" || ! -f "${BOOT_APP0}" || ! -f "${NODE_BIN}" ]]; then
+  echo "missing esptool, boot_app0, or node firmware" >&2
+  echo "run: FW_VERSION=${TAG} pio run -e node -e gateway_esp32dev -e gateway" >&2
+  exit 1
+fi
+
+cp "${NODE_BIN}" "${OUT}/funkmelder-node-${TAG}.bin"
+# WT32-ETH01: PlatformIO writes the image header as DIO / 80 MHz.
+package_gateway gateway dio 80m "funkmelder-gateway-${TAG}"
+# ESP32-DevKitC: DIO / 40 MHz, same flash map.
+package_gateway gateway_esp32dev dio 40m "funkmelder-gateway-esp32dev-${TAG}"
+
+(
+  cd "${OUT}"
+  sha256sum \
+    "funkmelder-node-${TAG}.bin" \
+    "funkmelder-gateway-${TAG}-ota.bin" \
+    "funkmelder-gateway-${TAG}-full.bin" \
+    "funkmelder-gateway-esp32dev-${TAG}-ota.bin" \
+    "funkmelder-gateway-esp32dev-${TAG}-full.bin" \
+    > SHA256SUMS.txt
+)
 
 echo "wrote ${OUT}"

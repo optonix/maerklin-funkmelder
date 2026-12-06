@@ -1,5 +1,7 @@
 #include "funkmelder/status_api.hpp"
 
+#include "funkmelder/config.hpp"
+
 #include <cctype>
 #include <cstdio>
 #include <cstdlib>
@@ -120,7 +122,8 @@ bool parseAssignment(const char* body, NodeAssignment& out) {
         base > FeedbackModel::kInputCount) {
       return false;
     }
-    if (!parseNumber(findKey(body, "channels"), channels) || (channels != 2 && channels != 4)) {
+    if (!parseNumber(findKey(body, "channels"), channels) ||
+        !validInputCount(static_cast<uint8_t>(channels))) {
       return false;
     }
     parsed.base_address = static_cast<uint16_t>(base);

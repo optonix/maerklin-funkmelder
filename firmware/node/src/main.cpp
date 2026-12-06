@@ -36,14 +36,14 @@ void setup() {
   g_inputs.begin();
 
   funkmelder::NodeConfig config = funkmelder::defaultNodeConfig();
-  char text[320];
+  char text[400];
   if (g_store.loadText(kNodePath, text, sizeof(text))) {
     funkmelder::NodeConfig parsed;
     if (funkmelder::parseNodeConfig(text, parsed)) {
       config = parsed;
     }
   }
-  if (button || !config.configured()) {
+  if (button) {
     Serial.println("entering config portal");
     funkmelder::runConfigPortal(config, g_store);
   }
@@ -59,7 +59,14 @@ void loop() {
   }
   if (g_app->configRequested()) {
     funkmelder::NodeConfig config = g_app->controller().config();
-    funkmelder::runConfigPortal(config, g_store);
+    funkmelder::runConfigPortal(config, g_store, g_app->configTimeoutMs());
+  }
+  funkmelder::NodeConfig stored;
+  if (g_app->takePersist(stored)) {
+    char text[400];
+    if (funkmelder::writeNodeConfig(stored, text, sizeof(text))) {
+      g_store.saveText(kNodePath, text);
+    }
   }
   const funkmelder::NodeStep step = g_app->poll();
   if (step == funkmelder::NodeStep::Listening) {

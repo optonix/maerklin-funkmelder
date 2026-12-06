@@ -2,6 +2,10 @@
 #include "version.hpp"
 #include "web.hpp"
 
+#if defined(FUNKMELDER_GATEWAY_WIFI)
+#include "wifi_uplink.hpp"
+#endif
+
 namespace {
 
 constexpr char kGatewayPath[] = "/gateway.cfg";
@@ -12,6 +16,17 @@ funkmelder::EthUdp g_udp;
 funkmelder::GatewayStore g_store;
 funkmelder::GatewayApplication* g_app = nullptr;
 funkmelder::StatusSite* g_site = nullptr;
+#if defined(FUNKMELDER_GATEWAY_WIFI)
+funkmelder::WifiUplink g_wifi;
+#endif
+
+funkmelder::MacAddress ownMac() {
+  uint8_t raw[6] = {};
+  WiFi.macAddress(raw);
+  funkmelder::MacAddress mac{};
+  std::memcpy(mac.bytes, raw, 6);
+  return mac;
+}
 
 }  // namespace
 
@@ -21,7 +36,7 @@ void setup() {
   g_store.begin();
 
   funkmelder::GatewayConfig config = funkmelder::defaultGatewayConfig();
-  char text[256];
+  char text[400];
   if (g_store.loadText(kGatewayPath, text, sizeof(text))) {
     funkmelder::GatewayConfig parsed;
     if (funkmelder::parseGatewayConfig(text, parsed)) {
@@ -29,11 +44,18 @@ void setup() {
     }
   }
 
-  uint8_t channel = config.espnow_channel;
+  uint8_t channel =
+      config.espnow_channel == 0 ? funkmelder::kDefaultWifiChannel : config.espnow_channel;
+#if defined(FUNKMELDER_GATEWAY_WIFI)
+  g_wifi.start(config);
+  channel = g_wifi.channel();
+  const bool lock_channel = false;
+#else
   funkmelder::startEthernet(channel, config);
-  config.espnow_channel = channel;
+  const bool lock_channel = true;
+#endif
 
-  if (!g_radio.begin(channel)) {
+  if (!g_radio.begin(channel, lock_channel)) {
     Serial.println("ESP-NOW init failed");
   }
   if (!g_udp.begin(config.udp_port)) {
@@ -41,6 +63,10 @@ void setup() {
   }
 
   g_app = new funkmelder::GatewayApplication(config, g_clock, g_radio, g_udp, &g_store);
+  g_app->setIdentity(ownMac());
+  g_app->setSharedSecret(config.secret);
+  g_app->observeChannel(channel, millis());
+  g_app->startLearnWindow(millis());
   g_app->loadRegistry();
   g_site = new funkmelder::StatusSite(*g_app, channel);
   g_site->begin();
@@ -49,6 +75,14 @@ void setup() {
 }
 
 void loop() {
+#if defined(FUNKMELDER_GATEWAY_WIFI)
+  g_wifi.loop();
+  if (g_app != nullptr && g_wifi.connected()) {
+    const uint8_t channel = g_wifi.channel();
+    g_radio.followChannel(channel);
+    g_app->observeChannel(channel, millis());
+  }
+#endif
   if (g_app != nullptr) {
     g_app->poll();
   }
