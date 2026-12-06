@@ -10,7 +10,7 @@
 namespace funkmelder {
 
 constexpr std::size_t kMaxNodes = 160;
-constexpr std::size_t kRegistryRecordBytes = 38;
+constexpr std::size_t kRegistryRecordBytes = 70;
 constexpr std::size_t kRegistryStoreBytes = 2 + kMaxNodes * kRegistryRecordBytes;
 
 struct NodeRecord {
@@ -19,6 +19,9 @@ struct NodeRecord {
   uint16_t base_address = 0;
   uint8_t channel_count = 0;
   char name[24]{};
+  char note[32]{};
+  char fw_version[12]{};
+  uint32_t learned_ms = 0;
   uint16_t last_sequence = 0;
   bool have_sequence = false;
   uint32_t last_seen_ms = 0;
@@ -46,6 +49,8 @@ public:
   bool assign(const MacAddress& mac, uint16_t base_address, uint8_t channel_count,
               const char* name);
   bool remove(const MacAddress& mac);
+  bool setMeta(const MacAddress& mac, const char* name, const char* note);
+  bool fits(const MacAddress& mac, uint16_t base, uint8_t count) const;
   void setAutoLearn(bool enabled) { auto_learn_ = enabled; }
   bool autoLearn() const { return auto_learn_; }
 

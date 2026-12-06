@@ -156,6 +156,10 @@ NodeStep NodeApplication::poll() {
 
   if (decision.has_packet) {
     radio_.start(channel_.channel(), true);
+    uint8_t info[kFrameSize];
+    if (encodeInfo(self_, channel_.channel(), config_.firmware, info)) {
+      radio_.send(config_.gateway, info, kFrameSize);
+    }
     const bool sent = radio_.send(config_.gateway, decision.frame, kFrameSize);
     if (!sent) {
       controller_.forceSend();

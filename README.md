@@ -11,7 +11,7 @@ Die ESU ECoS bleibt die fahrende Zentrale.
 Meilenstein 1 ist ein übersetzbares, modulares Gerüst mit echter Kernlogik:
 
 - Knoten (ESP8266): Entprellung, Abfallverzögerung, Heartbeat, Light-Sleep-Plan, Konfigurationsportal
-- Gateway (ESP32-DevKitC im Heim-WLAN, Ethernet am WT32-ETH01 optional): Knotenregister, R-BUS, Z21-UDP, Statusseite, OTA
+- Gateway (ESP32-DevKitC im Heim-WLAN, Ethernet am WT32-ETH01 optional): Knotenregister, R-BUS, Z21-UDP, deutsche Oberfläche, OTA
 - gemeinsame, hardwarefreie Bibliothek und Host-Tests (`pio test -e native`)
 
 Noch nicht auf der Anlage gemessen: Stromaufnahme, ESP-NOW-Reichweite im Gleisbett,

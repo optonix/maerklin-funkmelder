@@ -86,6 +86,12 @@ public:
   void clearForce() { override_ = false; }
   bool forced() const { return override_; }
   bool enabled(uint32_t now_ms) const { return override_ ? forced_on_ : now_ms < open_until_ms_; }
+  uint32_t remainingMs(uint32_t now_ms) const {
+    if (override_) {
+      return forced_on_ ? 0xffffffffu : 0;
+    }
+    return now_ms < open_until_ms_ ? open_until_ms_ - now_ms : 0;
+  }
 
 private:
   uint32_t open_until_ms_ = kDefaultOpenMs;

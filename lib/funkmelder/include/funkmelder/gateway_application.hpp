@@ -34,6 +34,24 @@ public:
   void startLearnWindow(uint32_t now_ms) { learn_.start(now_ms); }
   void forceLearn(bool enabled) { learn_.force(enabled); }
   bool learnEnabled(uint32_t now_ms) const { return learn_.enabled(now_ms); }
+  uint32_t learnRemainingMs(uint32_t now_ms) const { return learn_.remainingMs(now_ms); }
+  uint8_t radioChannel() const { return beacons_.channel(); }
+  struct Candidate {
+    MacAddress mac{};
+    int8_t rssi = 0;
+    uint8_t channel = 0;
+    uint32_t seen_ms = 0;
+  };
+  std::size_t candidates(Candidate* out, std::size_t cap) const;
+  bool adopt(const MacAddress& mac);
+  bool importMapping(const char* json, char* error, std::size_t error_cap);
+  bool setNodeMeta(const MacAddress& mac, const char* name, const char* note) {
+    if (!registry_.setMeta(mac, name, note)) {
+      return false;
+    }
+    persist();
+    return true;
+  }
 
 private:
   void publish(uint8_t group_mask);
@@ -60,8 +78,10 @@ private:
     uint32_t until_ms = 0;
   };
   RadioOrder orders_[8]{};
+  Candidate candidates_[12]{};
 
   bool replyToNode(const MacAddress& node, uint16_t sequence, uint32_t now_ms);
+  void rememberCandidate(const MacAddress& mac, int8_t rssi, uint8_t channel, uint32_t now_ms);
   bool enqueueOrder(const MacAddress& node, uint8_t command, uint8_t argument, uint32_t now_ms);
   bool sendOrder(const RadioOrder& order, uint16_t sequence, uint32_t nonce);
   void fillBeacon(DecodedFrame& beacon, uint16_t sequence) const;

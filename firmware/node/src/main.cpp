@@ -1,6 +1,8 @@
 #include "portal.hpp"
 #include "version.hpp"
 
+#include <cstdio>
+
 // Reads the internal rail instead of the unconnected TOUT pin.
 ADC_MODE(ADC_VCC);
 
@@ -36,6 +38,7 @@ void setup() {
   g_inputs.begin();
 
   funkmelder::NodeConfig config = funkmelder::defaultNodeConfig();
+  std::snprintf(config.firmware, sizeof(config.firmware), "%s", FW_VERSION);
   char text[400];
   if (g_store.loadText(kNodePath, text, sizeof(text))) {
     funkmelder::NodeConfig parsed;

@@ -8,8 +8,9 @@
 namespace funkmelder {
 namespace {
 
-constexpr uint8_t kStoreVersion = 1;
-static_assert(kRegistryRecordBytes == 6 + 2 + 1 + 24 + 2 + 1 + 1 + 1, "registry record layout");
+constexpr uint8_t kStoreVersion = 2;
+constexpr std::size_t kRecordV1 = 38;
+static_assert(kRegistryRecordBytes == kRecordV1 + 32, "registry record layout");
 
 void writeLe16(uint8_t* p, uint16_t value) {
   p[0] = static_cast<uint8_t>(value);
@@ -147,6 +148,7 @@ ApplyResult NodeRegistry::apply(const DecodedFrame& frame, int8_t rssi, uint32_t
     node->channel_count = frame.channel_count;
     defaultName(frame.node_id, node->name, sizeof(node->name));
     result.learned = true;
+    node->learned_ms = now_ms;
     dirty_ = true;
   }
 
@@ -300,23 +302,50 @@ std::size_t NodeRegistry::serialize(uint8_t* out, std::size_t cap) const {
     out[offset + 35] = node.have_sequence ? 1 : 0;
     out[offset + 36] = node.last_mask;
     out[offset + 37] = node.last_wifi_channel;
+    std::memcpy(out + offset + 38, node.note, 32);
     offset += kRegistryRecordBytes;
   }
   return offset;
 }
 
+bool NodeRegistry::setMeta(const MacAddress& mac, const char* name, const char* note) {
+  NodeRecord* node = findSlot(mac);
+  if (node == nullptr) {
+    return false;
+  }
+  if (name != nullptr) {
+    std::snprintf(node->name, sizeof(node->name), "%s", name);
+  }
+  if (note != nullptr) {
+    std::snprintf(node->note, sizeof(node->note), "%s", note);
+  }
+  dirty_ = true;
+  return true;
+}
+
+bool NodeRegistry::fits(const MacAddress& mac, uint16_t base, uint8_t count) const {
+  if (!validInputCount(count) || base == 0 ||
+      static_cast<uint16_t>(base + count - 1) > FeedbackModel::kInputCount) {
+    return false;
+  }
+  return !overlaps(base, count, find(mac));
+}
+
 bool NodeRegistry::deserialize(const uint8_t* data, std::size_t length) {
-  if (data == nullptr || length < 2 || data[0] != kStoreVersion) {
+  if (data == nullptr || length < 2 || (data[0] != 1 && data[0] != kStoreVersion)) {
     return false;
   }
+  const std::size_t record = data[0] == 1 ? kRecordV1 : kRegistryRecordBytes;
   const uint8_t count = data[1];
-  if (count > kMaxNodes || length < 2 + static_cast<std::size_t>(count) * kRegistryRecordBytes) {
+  if (count > kMaxNodes || length < 2 + static_cast<std::size_t>(count) * record) {
     return false;
   }
-  NodeRecord fresh[kMaxNodes]{};
+  for (NodeRecord& node : nodes_) {
+    node = NodeRecord{};
+  }
   for (uint8_t i = 0; i < count; ++i) {
-    const uint8_t* p = data + 2 + static_cast<std::size_t>(i) * kRegistryRecordBytes;
-    NodeRecord& node = fresh[i];
+    const uint8_t* p = data + 2 + static_cast<std::size_t>(i) * record;
+    NodeRecord& node = nodes_[i];
     node.used = true;
     std::memcpy(node.mac.bytes, p, 6);
     node.base_address = readLe16(p + 6);
@@ -327,12 +356,18 @@ bool NodeRegistry::deserialize(const uint8_t* data, std::size_t length) {
     node.have_sequence = p[35] != 0;
     node.last_mask = p[36];
     node.last_wifi_channel = p[37];
+    if (record > kRecordV1) {
+      std::memcpy(node.note, p + 38, 32);
+      node.note[31] = '\0';
+    }
     if (node.mac.isZero() || !validInputCount(node.channel_count) ||
-        rangeOverlaps(fresh, i, node.base_address, node.channel_count)) {
+        rangeOverlaps(nodes_, i, node.base_address, node.channel_count)) {
+      for (NodeRecord& cleared : nodes_) {
+        cleared = NodeRecord{};
+      }
       return false;
     }
   }
-  std::memcpy(nodes_, fresh, sizeof(nodes_));
   dirty_ = false;
   return true;
 }

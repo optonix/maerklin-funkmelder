@@ -1,0 +1,43 @@
+# HTTP-Schnittstelle des Gateways
+
+Die Oberfläche und diese Schnittstelle laufen auf Port 80. Live-Daten kommen
+zusätzlich als WebSocket auf Port 81 (derselbe JSON-Körper wie `GET /api/snapshot`).
+Lesen ist im eigenen WLAN offen. Schreiben verlangt das Admin-Kennwort.
+
+`POST /api/login` mit `password` liefert `{"token":"..."}`. Jeder weitere
+Schreibaufruf schickt den Token im Kopf `X-Token`. Ohne Kennwort (erste
+Inbetriebnahme) setzt `POST /api/password` eines und gibt direkt einen Token zurück.
+Danach braucht auch das Ändern des Kennworts einen gültigen Token.
+
+| Aufruf | Wirkung |
+| --- | --- |
+| `GET /` | Oberfläche, gzip |
+| `GET /api/snapshot` | Knoten, Kandidaten, Lerncountdown, Z21, IP |
+| `GET /api/nodes` | Knotenliste |
+| `GET /api/feedback` | 20 Modulbytes |
+| `GET /api/export` | Zuordnung als JSON-Download |
+| `POST /api/nodes` | `mac`, `base`, `channels`, `name` oder `forget=1` |
+| `POST /api/meta` | `mac`, `name`, `note` (Ort/Gleis) |
+| `POST /api/check` | `mac`, `base`, `channels` → `{"ok":true}` oder Konflikt |
+| `POST /api/channels` | signierte Kanalzahl 1…4, Antwort 409 wenn der Block nicht passt |
+| `POST /api/config` | signierter Befehl „Konfigurationsmodus“, schon in der vorherigen Fassung enthalten |
+| `POST /api/adopt` | Kandidat aus dem Lernmodus auf die nächste freie Adresse legen |
+| `POST /api/learn` | `on=1` oder `on=0` |
+| `POST /api/import` | JSON-Körper der Sicherung, bei Überlappung 409 und nichts geändert |
+| `POST /api/wifi` | `ssid`, `psk` (nur WLAN-Gateway) |
+| `POST /api/secret` | Installationsschlüssel ersetzen |
+| `POST /api/password` | Admin-Kennwort setzen oder ändern |
+| `POST /api/reboot` | Neustart |
+| `POST /api/ota` | Gateway-`.bin` als Datei `firmware`, Fortschritt im Browser |
+
+Die Sicherung hat die Form
+
+```json
+{"version":1,"nodes":[{"mac":"aa:bb:cc:dd:ee:01","name":"Ost","note":"Gleis 3","base":1,"channels":1}]}
+```
+
+`tools/node_admin.py` übergibt `--password` und holt den Token selbst.
+
+Ein Knoten schickt mit jeder Meldung einen kurzen Info-Rahmen (Typ 8, dieselbe
+Länge wie bisher). Darin stehen bis zu 10 Zeichen der Firmware. Ältere
+Gateways ignorieren den Typ.

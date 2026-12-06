@@ -31,6 +31,7 @@ struct NodeConfig {
   uint32_t rx_window_ms = kDefaultRxWindowMs;
   char secret[32]{};
   uint32_t installation_id = 0;
+  char firmware[12] = {'d', 'e', 'v', '\0'};
 
   bool configured() const {
     return !gateway.isZero() && (channel_count == 2 || channel_count == 4);
