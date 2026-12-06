@@ -26,7 +26,7 @@ jobs:
       - name: Build node and gateway
         env:
           FW_VERSION: ${{ github.ref_name }}
-        run: pio run -e node -e gateway
+        run: pio run -e node -e gateway_esp32dev -e gateway
       - name: Package release images
         env:
           FW_VERSION: ${{ github.ref_name }}
@@ -39,4 +39,6 @@ jobs:
             dist/funkmelder-node-${{ github.ref_name }}.bin
             dist/funkmelder-gateway-${{ github.ref_name }}-ota.bin
             dist/funkmelder-gateway-${{ github.ref_name }}-full.bin
+            dist/funkmelder-gateway-esp32dev-${{ github.ref_name }}-ota.bin
+            dist/funkmelder-gateway-esp32dev-${{ github.ref_name }}-full.bin
             dist/SHA256SUMS.txt

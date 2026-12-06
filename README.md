@@ -11,7 +11,7 @@ Die ESU ECoS bleibt die fahrende Zentrale.
 Meilenstein 1 ist ein übersetzbares, modulares Gerüst mit echter Kernlogik:
 
 - Knoten (ESP8266): Entprellung, Abfallverzögerung, Heartbeat, Light-Sleep-Plan, Konfigurationsportal
-- Gateway (ESP32, WT32-ETH01): Knotenregister, R-BUS-Abbild, Z21-UDP-Server, Statusseite
+- Gateway (ESP32-DevKitC im Heim-WLAN, Ethernet am WT32-ETH01 optional): Knotenregister, R-BUS, Z21-UDP, Statusseite, OTA
 - gemeinsame, hardwarefreie Bibliothek und Host-Tests (`pio test -e native`)
 
 Noch nicht auf der Anlage gemessen: Stromaufnahme, ESP-NOW-Reichweite im Gleisbett,
@@ -24,7 +24,7 @@ in den Dokumenten und in der Pull-Request-Beschreibung.
 flowchart LR
   ECoS[ESU ECoS]
   PC[iTrain oder Rocrail]
-  GW[Gateway WT32-ETH01]
+  GW[Gateway ESP32 im WLAN]
   N1[Melder ESP8266]
   N2[Melder ESP8266]
   ECoS -->|Fahren| PC
@@ -33,9 +33,14 @@ flowchart LR
   GW -->|UDP 21105 Z21 R-BUS| PC
 ```
 
+Ein Knoten meldet standardmäßig nur K1. Weitere Eingänge schaltet die Statusseite
+des Gateways frei. Neue Knoten finden das Gateway selbst, solange dessen Lernmodus
+an ist.
+
 Der Knoten hängt nicht dauerhaft im WLAN. Er tastet die Eingänge im Light-Sleep ab,
 sendet nur bei einer stabilen Änderung und zusätzlich einen Heartbeat. Das Gateway
-hängt per Ethernet im Heimnetz; sein WLAN-Funk bleibt auf einem festen ESP-NOW-Kanal.
+ist selbst im Heim-WLAN; ESP-NOW läuft auf dem Kanal des Routers. Einrichtung,
+fester Routerkanal und Fern-OTA: [docs/wlan.md](docs/wlan.md).
 
 Ausführlich: [docs/architektur.md](docs/architektur.md).
 

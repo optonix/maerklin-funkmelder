@@ -1,6 +1,7 @@
 #include "funkmelder/protocol.hpp"
 
 #include "funkmelder/crc16.hpp"
+#include "funkmelder/sha256.hpp"
 
 #include <cstring>
 
@@ -66,9 +67,8 @@ bool decodeFrame(const uint8_t* data, std::size_t length, DecodedFrame& out) {
     return false;
   }
   const uint8_t type = data[3];
-  if (type != static_cast<uint8_t>(PacketType::Occupancy) &&
-      type != static_cast<uint8_t>(PacketType::Heartbeat) &&
-      type != static_cast<uint8_t>(PacketType::EnterConfig)) {
+  if (type < static_cast<uint8_t>(PacketType::Occupancy) ||
+      type > static_cast<uint8_t>(PacketType::Probe)) {
     return false;
   }
   out.type = static_cast<PacketType>(type);
@@ -80,6 +80,76 @@ bool decodeFrame(const uint8_t* data, std::size_t length, DecodedFrame& out) {
   out.wifi_channel = data[15];
   out.vcc_mv = readLe16(data + 16);
   out.uptime_ms = readLe32(data + 18);
+  return true;
+}
+
+namespace {
+
+bool secretBytes(const char* secret, const uint8_t** key, std::size_t* length) {
+  if (secret == nullptr || secret[0] == '\0') {
+    return false;
+  }
+  *key = reinterpret_cast<const uint8_t*>(secret);
+  *length = std::strlen(secret);
+  return true;
+}
+
+}  // namespace
+
+bool encodeAuthCommand(const AuthCommand& command, const char* secret,
+                       uint8_t out[kCommandFrameSize]) {
+  const uint8_t* key = nullptr;
+  std::size_t key_len = 0;
+  if (out == nullptr || !secretBytes(secret, &key, &key_len)) {
+    return false;
+  }
+  std::memset(out, 0, kCommandFrameSize);
+  out[0] = kProtocolMagic0;
+  out[1] = kProtocolMagic1;
+  out[2] = kProtocolVersion;
+  out[3] = static_cast<uint8_t>(PacketType::AuthCommand);
+  std::memcpy(out + 4, command.target.bytes, 6);
+  writeLe16(out + 10, command.sequence);
+  out[12] = command.command;
+  out[13] = command.argument;
+  writeLe32(out + 14, command.nonce);
+  uint8_t mac[32];
+  hmacSha256(key, key_len, out, 18, mac);
+  std::memcpy(out + 18, mac, kCommandMacLength);
+  writeLe16(out + 46, crc16CcittFalse(out, 46));
+  return true;
+}
+
+bool decodeAuthCommand(const uint8_t* data, std::size_t length, const char* secret,
+                       AuthCommand& out) {
+  const uint8_t* key = nullptr;
+  std::size_t key_len = 0;
+  if (data == nullptr || length != kCommandFrameSize || !secretBytes(secret, &key, &key_len)) {
+    return false;
+  }
+  if (data[0] != kProtocolMagic0 || data[1] != kProtocolMagic1 || data[2] != kProtocolVersion) {
+    return false;
+  }
+  if (data[3] != static_cast<uint8_t>(PacketType::AuthCommand)) {
+    return false;
+  }
+  if (readLe16(data + 46) != crc16CcittFalse(data, 46)) {
+    return false;
+  }
+  uint8_t mac[32];
+  hmacSha256(key, key_len, data, 18, mac);
+  uint8_t diff = 0;
+  for (std::size_t i = 0; i < kCommandMacLength; ++i) {
+    diff = static_cast<uint8_t>(diff | (data[18 + i] ^ mac[i]));
+  }
+  if (diff != 0) {
+    return false;
+  }
+  std::memcpy(out.target.bytes, data + 4, 6);
+  out.sequence = readLe16(data + 10);
+  out.command = data[12];
+  out.argument = data[13];
+  out.nonce = readLe32(data + 14);
   return true;
 }
 

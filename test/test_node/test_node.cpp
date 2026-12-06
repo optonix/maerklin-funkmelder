@@ -2,6 +2,7 @@
 
 #include "funkmelder/node_application.hpp"
 
+#include <cstdio>
 #include <cstring>
 #include <vector>
 
@@ -166,39 +167,58 @@ void test_heartbeat_without_change() {
   TEST_ASSERT_EQUAL_UINT16(3300, frame.vcc_mv);
 }
 
-void test_unconfigured_node_requests_portal() {
+void test_unconfigured_node_discovers_gateway_before_portal() {
   funkmelder::NodeConfig cfg = testConfig();
   cfg.gateway = funkmelder::MacAddress{};
   Env env(cfg, selfMac());
-  TEST_ASSERT_EQUAL(static_cast<int>(funkmelder::NodeStep::Config),
+  TEST_ASSERT_EQUAL(static_cast<int>(funkmelder::NodeStep::Listening),
                     static_cast<int>(env.app.poll()));
-  TEST_ASSERT_TRUE(env.app.configRequested());
+  TEST_ASSERT_FALSE(env.app.configRequested());
+
+  funkmelder::DecodedFrame beacon;
+  beacon.type = funkmelder::PacketType::Beacon;
+  beacon.node_id.bytes[5] = 0x42;
+  beacon.wifi_channel = 6;
+  beacon.uptime_ms = 0x99;
+  uint8_t raw[funkmelder::kFrameSize];
+  TEST_ASSERT_TRUE(funkmelder::encodeFrame(beacon, raw));
+  env.radio.inbox_.assign(raw, raw + sizeof(raw));
+  env.app.poll();
+  funkmelder::NodeConfig stored;
+  TEST_ASSERT_TRUE(env.app.takePersist(stored));
+  TEST_ASSERT_EQUAL_UINT8(0x42, stored.gateway.bytes[5]);
+  TEST_ASSERT_EQUAL_UINT8(6, stored.wifi_channel);
+  TEST_ASSERT_EQUAL_UINT32(0x99, stored.installation_id);
+  TEST_ASSERT_FALSE(env.app.configRequested());
 }
 
-void test_magic_packet_during_rx_window() {
+void test_signed_command_during_listen_opens_portal() {
   funkmelder::NodeConfig cfg = testConfig();
+  std::snprintf(cfg.secret, sizeof(cfg.secret), "anlage");
   cfg.rx_window_ms = 80;
   cfg.heartbeat_ms = 10000;
   Env env(cfg, selfMac());
   TEST_ASSERT_TRUE(env.pump(20, 1));
-  funkmelder::DecodedFrame magic;
-  magic.type = funkmelder::PacketType::EnterConfig;
-  magic.node_id = selfMac();
-  magic.sequence = 1;
-  uint8_t raw[funkmelder::kFrameSize];
-  TEST_ASSERT_TRUE(funkmelder::encodeFrame(magic, raw));
+  funkmelder::AuthCommand command;
+  command.target = selfMac();
+  command.sequence = 1;
+  command.command = funkmelder::kCommandEnterConfig;
+  command.nonce = 9;
+  uint8_t raw[funkmelder::kCommandFrameSize];
+  TEST_ASSERT_TRUE(funkmelder::encodeAuthCommand(command, "anlage", raw));
   env.radio.inbox_.assign(raw, raw + sizeof(raw));
   TEST_ASSERT_EQUAL(static_cast<int>(funkmelder::NodeStep::Config),
                     static_cast<int>(env.app.poll()));
   TEST_ASSERT_TRUE(env.app.configRequested());
+  TEST_ASSERT_EQUAL_UINT32(funkmelder::kRemoteConfigWindowMs, env.app.configTimeoutMs());
 }
 
 int runTests() {
   UNITY_BEGIN();
   RUN_TEST(test_initial_report_then_occupy_and_release_delay);
   RUN_TEST(test_heartbeat_without_change);
-  RUN_TEST(test_unconfigured_node_requests_portal);
-  RUN_TEST(test_magic_packet_during_rx_window);
+  RUN_TEST(test_unconfigured_node_discovers_gateway_before_portal);
+  RUN_TEST(test_signed_command_during_listen_opens_portal);
   return UNITY_END();
 }
 

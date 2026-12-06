@@ -17,7 +17,7 @@ public:
   uint8_t mask() const { return mask_; }
 
 private:
-  uint8_t count_ = 2;
+  uint8_t count_ = 1;
   uint8_t mask_ = 0;
 };
 

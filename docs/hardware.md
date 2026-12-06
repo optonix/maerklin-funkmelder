@@ -37,8 +37,8 @@ der Firmware (Voreinstellung 30 ms) filtert Kontaktprellen, die Abfallverzögeru
 | K4 | Gleis 4 | R42 10 kΩ | R41 10 kΩ | C41 22 nF | GPIO13 |
 
 K1 und K2 gehören an die isolierten Schienen links und rechts des Moduls. K3 und K4
-sind optional. Die Kanalzahl 2 oder 4 steht in der Konfiguration; unbenutzte Kanäle
-wertet die Firmware nicht aus.
+sind optional. Aktiv sind 1 bis 4 Eingänge, Standard ist nur K1. Ungenutzte
+Eingänge wertet die Firmware nicht aus.
 
 ## Strap und Programmierung
 

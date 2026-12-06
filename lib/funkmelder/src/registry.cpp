@@ -1,5 +1,7 @@
 #include "funkmelder/registry.hpp"
 
+#include "funkmelder/config.hpp"
+
 #include <cstdio>
 #include <cstring>
 
@@ -106,12 +108,12 @@ std::size_t NodeRegistry::usedCount() const {
   return n;
 }
 
-uint16_t NodeRegistry::findFreeBase(uint8_t channel_count) const {
-  if (channel_count != 2 && channel_count != 4) {
+uint16_t NodeRegistry::findFreeBase(uint8_t channel_count, const NodeRecord* ignore) const {
+  if (!validInputCount(channel_count)) {
     return 0;
   }
   for (uint16_t base = 1; base + channel_count - 1 <= FeedbackModel::kInputCount; ++base) {
-    if (!overlaps(base, channel_count, nullptr)) {
+    if (!overlaps(base, channel_count, ignore)) {
       return base;
     }
   }
@@ -124,12 +126,15 @@ ApplyResult NodeRegistry::apply(const DecodedFrame& frame, int8_t rssi, uint32_t
   if (frame.type != PacketType::Occupancy && frame.type != PacketType::Heartbeat) {
     return result;
   }
-  if (frame.node_id.isZero() || (frame.channel_count != 2 && frame.channel_count != 4)) {
+  if (frame.node_id.isZero() || !validInputCount(frame.channel_count)) {
     return result;
   }
 
   NodeRecord* node = findSlot(frame.node_id);
   if (node == nullptr) {
+    if (!auto_learn_) {
+      return result;
+    }
     const uint16_t base = findFreeBase(frame.channel_count);
     node = allocateSlot();
     if (base == 0 || node == nullptr) {
@@ -183,7 +188,7 @@ ApplyResult NodeRegistry::apply(const DecodedFrame& frame, int8_t rssi, uint32_t
 
 bool NodeRegistry::assign(const MacAddress& mac, uint16_t base_address, uint8_t channel_count,
                           const char* name) {
-  if (mac.isZero() || (channel_count != 2 && channel_count != 4)) {
+  if (mac.isZero() || !validInputCount(channel_count)) {
     return false;
   }
   NodeRecord* node = findSlot(mac);
@@ -208,6 +213,50 @@ bool NodeRegistry::assign(const MacAddress& mac, uint16_t base_address, uint8_t 
   }
   dirty_ = true;
   return true;
+}
+
+NodeRegistry::ResizeOutcome NodeRegistry::resize(const MacAddress& mac, uint8_t new_count) {
+  ResizeOutcome out;
+  NodeRecord* node = findSlot(mac);
+  if (node == nullptr || !validInputCount(new_count)) {
+    return out;
+  }
+  out.old_base = node->base_address;
+  out.old_count = node->channel_count;
+  out.new_base = node->base_address;
+  out.new_count = node->channel_count;
+  if (new_count == node->channel_count) {
+    out.result = Resize::Unchanged;
+    return out;
+  }
+  if (new_count < node->channel_count) {
+    node->channel_count = new_count;
+    node->last_mask = static_cast<uint8_t>(node->last_mask & ((1u << new_count) - 1u));
+    out.new_count = new_count;
+    out.result = Resize::Shrunk;
+    dirty_ = true;
+    return out;
+  }
+  const uint8_t extra = static_cast<uint8_t>(new_count - node->channel_count);
+  const uint16_t tail = static_cast<uint16_t>(node->base_address + node->channel_count);
+  if (!overlaps(tail, extra, node)) {
+    node->channel_count = new_count;
+    out.new_count = new_count;
+    out.result = Resize::Extended;
+    dirty_ = true;
+    return out;
+  }
+  const uint16_t relocated = findFreeBase(new_count, node);
+  if (relocated == 0) {
+    return out;
+  }
+  node->base_address = relocated;
+  node->channel_count = new_count;
+  out.new_base = relocated;
+  out.new_count = new_count;
+  out.result = Resize::Relocated;
+  dirty_ = true;
+  return out;
 }
 
 bool NodeRegistry::remove(const MacAddress& mac) {
@@ -278,7 +327,7 @@ bool NodeRegistry::deserialize(const uint8_t* data, std::size_t length) {
     node.have_sequence = p[35] != 0;
     node.last_mask = p[36];
     node.last_wifi_channel = p[37];
-    if (node.mac.isZero() || (node.channel_count != 2 && node.channel_count != 4) ||
+    if (node.mac.isZero() || !validInputCount(node.channel_count) ||
         rangeOverlaps(fresh, i, node.base_address, node.channel_count)) {
       return false;
     }

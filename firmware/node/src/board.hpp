@@ -155,7 +155,7 @@ public:
 
 private:
   static void onReceive(uint8_t* mac, uint8_t* data, uint8_t len) {
-    if (instance_ == nullptr || mac == nullptr || data == nullptr || len > kFrameSize) {
+    if (instance_ == nullptr || mac == nullptr || data == nullptr || len > kAirCapacity) {
       return;
     }
     noInterrupts();
@@ -171,7 +171,7 @@ private:
   bool ready_ = false;
   volatile bool pending_ = false;
   volatile uint8_t pending_len_ = 0;
-  uint8_t rx_frame_[kFrameSize]{};
+  uint8_t rx_frame_[kAirCapacity]{};
   uint8_t pending_mac_[6]{};
 };
 

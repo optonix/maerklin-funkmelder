@@ -2,6 +2,7 @@
 
 #include "funkmelder/gateway_application.hpp"
 
+#include <cstdio>
 #include <cstring>
 #include <vector>
 
@@ -107,7 +108,9 @@ void test_radio_occupancy_reaches_subscribed_client() {
   FakeRadio radio;
   FakeUdp udp;
   FakeStore store;
-  funkmelder::GatewayApplication app(funkmelder::defaultGatewayConfig(), clock, radio, udp, &store);
+  funkmelder::GatewayConfig cfg = funkmelder::defaultGatewayConfig();
+  std::snprintf(cfg.secret, sizeof(cfg.secret), "anlage");
+  funkmelder::GatewayApplication app(cfg, clock, radio, udp, &store);
 
   const uint8_t flags[] = {0x08, 0x00, 0x50, 0x00, 0x02, 0x00, 0x00, 0x00};
   udp.inbox_.push_back({0x0A000001, 50000, std::vector<uint8_t>(flags, flags + sizeof(flags))});
@@ -133,11 +136,11 @@ void test_radio_occupancy_reaches_subscribed_client() {
 
   funkmelder::MacAddress node = frame.node_id;
   TEST_ASSERT_TRUE(app.requestConfigMode(node));
-  funkmelder::DecodedFrame magic;
-  TEST_ASSERT_TRUE(funkmelder::decodeFrame(radio.sent_.data(), radio.sent_.size(), magic));
-  TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(funkmelder::PacketType::EnterConfig),
-                          static_cast<uint8_t>(magic.type));
-  TEST_ASSERT_TRUE(magic.node_id == node);
+  funkmelder::AuthCommand command;
+  TEST_ASSERT_TRUE(
+      funkmelder::decodeAuthCommand(radio.sent_.data(), radio.sent_.size(), "anlage", command));
+  TEST_ASSERT_EQUAL_UINT8(funkmelder::kCommandEnterConfig, command.command);
+  TEST_ASSERT_TRUE(command.target == node);
 }
 
 void test_manual_mapping_moves_bits() {

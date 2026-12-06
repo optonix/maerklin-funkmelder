@@ -112,23 +112,30 @@ private:
 
 class GatewayRadio final : public IRadioLink {
 public:
-  bool begin(uint8_t channel) {
+  // lock_channel is for the Ethernet build, which has no STA. On WiFi the
+  // radio must stay on the router channel, so peers use channel 0.
+  bool begin(uint8_t channel, bool lock_channel) {
     channel_ = channel;
+    lock_channel_ = lock_channel;
     if (esp_now_init() != ESP_OK) {
       return false;
     }
-    esp_wifi_set_promiscuous(true);
-    esp_wifi_set_channel(channel_, WIFI_SECOND_CHAN_NONE);
-    esp_wifi_set_promiscuous(false);
+    if (lock_channel_) {
+      esp_wifi_set_promiscuous(true);
+      esp_wifi_set_channel(channel_, WIFI_SECOND_CHAN_NONE);
+      esp_wifi_set_promiscuous(false);
+    }
     esp_now_register_recv_cb(&GatewayRadio::onReceive);
     instance_ = this;
     ready_ = true;
     return true;
   }
 
+  void followChannel(uint8_t channel) { channel_ = channel; }
+
   bool start(uint8_t wifi_channel, bool) override {
     channel_ = wifi_channel;
-    return ready_ || begin(wifi_channel);
+    return ready_ || begin(wifi_channel, true);
   }
 
   void stop() override {}
@@ -139,12 +146,13 @@ public:
     }
     esp_now_peer_info_t peer{};
     std::memcpy(peer.peer_addr, dest.bytes, 6);
-    peer.channel = channel_;
+    peer.channel = lock_channel_ ? channel_ : 0;
     peer.encrypt = false;
-    if (!esp_now_is_peer_exist(dest.bytes)) {
-      if (esp_now_add_peer(&peer) != ESP_OK) {
-        return false;
-      }
+    if (esp_now_is_peer_exist(dest.bytes)) {
+      esp_now_del_peer(dest.bytes);
+    }
+    if (esp_now_add_peer(&peer) != ESP_OK) {
+      return false;
     }
     return esp_now_send(dest.bytes, data, length) == ESP_OK;
   }
@@ -175,7 +183,7 @@ public:
 private:
   static void onReceive(const uint8_t* mac, const uint8_t* data, int len) {
     if (instance_ == nullptr || mac == nullptr || data == nullptr || len <= 0 ||
-        static_cast<std::size_t>(len) > kFrameSize) {
+        static_cast<std::size_t>(len) > kAirCapacity) {
       return;
     }
     portENTER_CRITICAL(&instance_->mux_);
@@ -190,11 +198,12 @@ private:
   static GatewayRadio* instance_;
   portMUX_TYPE mux_ = portMUX_INITIALIZER_UNLOCKED;
   uint8_t channel_ = kDefaultWifiChannel;
+  bool lock_channel_ = true;
   bool ready_ = false;
   volatile bool pending_ = false;
   volatile uint8_t pending_len_ = 0;
   int8_t pending_rssi_ = 0;
-  uint8_t rx_frame_[kFrameSize]{};
+  uint8_t rx_frame_[kAirCapacity]{};
   uint8_t pending_mac_[6]{};
 };
 

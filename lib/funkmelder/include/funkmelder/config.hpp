@@ -21,7 +21,7 @@ constexpr uint32_t kMinSleepMs = 15;
 
 struct NodeConfig {
   char name[24]{};
-  uint8_t channel_count = 2;
+  uint8_t channel_count = 1;
   MacAddress gateway{};
   uint8_t wifi_channel = kDefaultWifiChannel;
   uint16_t debounce_ms = kDefaultDebounceMs;
@@ -29,6 +29,8 @@ struct NodeConfig {
   uint32_t heartbeat_ms = kDefaultHeartbeatMs;
   uint32_t sample_period_ms = kDefaultSampleMs;
   uint32_t rx_window_ms = kDefaultRxWindowMs;
+  char secret[32]{};
+  uint32_t installation_id = 0;
 
   bool configured() const {
     return !gateway.isZero() && (channel_count == 2 || channel_count == 4);
@@ -42,7 +44,12 @@ struct GatewayConfig {
   char wifi_psk[64]{};
   uint16_t udp_port = kZ21Port;
   char hostname[24] = {'f', 'u', 'n', 'k', 'm', 'e', 'l', 'd', 'e', 'r', '-', 'g', 'w', '\0'};
+  char secret[32]{};
 };
+
+inline bool validInputCount(uint8_t count) {
+  return count >= 1 && count <= 4;
+}
 
 NodeConfig defaultNodeConfig();
 GatewayConfig defaultGatewayConfig();

@@ -75,7 +75,9 @@ void test_node_config_roundtrip() {
 
 void test_node_config_rejects_bad_values() {
   funkmelder::NodeConfig cfg;
-  TEST_ASSERT_FALSE(funkmelder::parseNodeConfig("channels=3\n", cfg));
+  TEST_ASSERT_FALSE(funkmelder::parseNodeConfig("channels=5\n", cfg));
+  TEST_ASSERT_TRUE(funkmelder::parseNodeConfig("channels=1\n", cfg));
+  TEST_ASSERT_EQUAL_UINT8(1, cfg.channel_count);
   TEST_ASSERT_FALSE(funkmelder::parseNodeConfig("gateway=zz:00:00:00:00:00\n", cfg));
   TEST_ASSERT_FALSE(funkmelder::parseNodeConfig("wifi_channel=0\n", cfg));
 }

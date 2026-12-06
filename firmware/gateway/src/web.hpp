@@ -18,6 +18,8 @@ private:
   void handleFeedback();
   void handleAssign();
   void handleConfig();
+  void handleChannels();
+  void handleLearn();
 
   GatewayApplication& app_;
   uint8_t espnow_channel_;

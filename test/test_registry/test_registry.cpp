@@ -89,12 +89,46 @@ void test_assignment_parser() {
   TEST_ASSERT_EQUAL_STRING("Gleis 1", form.name);
 }
 
+void test_resize_shrink_keeps_base_and_grow_moves_when_blocked() {
+  funkmelder::NodeRegistry registry;
+  funkmelder::MacAddress a{};
+  funkmelder::MacAddress b{};
+  a.bytes[5] = 1;
+  b.bytes[5] = 2;
+  TEST_ASSERT_TRUE(registry.assign(a, 1, 1, "a"));
+  TEST_ASSERT_TRUE(registry.assign(b, 2, 1, "b"));
+  const auto grown = registry.resize(a, 2);
+  TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(funkmelder::NodeRegistry::Resize::Relocated),
+                          static_cast<uint8_t>(grown.result));
+  TEST_ASSERT_EQUAL_UINT16(1, grown.old_base);
+  TEST_ASSERT_TRUE(grown.new_base != 1);
+  TEST_ASSERT_EQUAL_UINT8(2, registry.find(a)->channel_count);
+
+  const auto shrunk = registry.resize(a, 1);
+  TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(funkmelder::NodeRegistry::Resize::Shrunk),
+                          static_cast<uint8_t>(shrunk.result));
+  TEST_ASSERT_EQUAL_UINT16(shrunk.old_base, registry.find(a)->base_address);
+  TEST_ASSERT_EQUAL_UINT8(1, registry.find(a)->channel_count);
+
+  registry.setAutoLearn(false);
+  funkmelder::FeedbackModel feedback;
+  funkmelder::DecodedFrame frame;
+  frame.type = funkmelder::PacketType::Occupancy;
+  frame.node_id.bytes[5] = 9;
+  frame.sequence = 1;
+  frame.channel_count = 1;
+  const auto learned = registry.apply(frame, 0, 1, feedback);
+  TEST_ASSERT_FALSE(learned.accepted);
+  TEST_ASSERT_EQUAL_UINT(2, registry.usedCount());
+}
+
 int runTests() {
   UNITY_BEGIN();
   RUN_TEST(test_auto_learn_does_not_overlap);
   RUN_TEST(test_duplicate_sequence_and_gap);
   RUN_TEST(test_manual_assign_rejects_overlap_and_persists);
   RUN_TEST(test_assignment_parser);
+  RUN_TEST(test_resize_shrink_keeps_base_and_grow_moves_when_blocked);
   return UNITY_END();
 }
 
