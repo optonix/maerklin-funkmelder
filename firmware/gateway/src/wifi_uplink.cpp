@@ -96,7 +96,7 @@ void WifiUplink::portal(GatewayConfig& config) {
   dns.start(53, "*", ap_ip);
   WebServer server(80);
   server.on("/", HTTP_GET, [&]() {
-    char page[900];
+    char page[1200];
     std::snprintf(
         page, sizeof(page),
         "<!doctype html><meta charset=utf-8><title>Funkmelder Gateway</title>"
@@ -108,6 +108,7 @@ void WifiUplink::portal(GatewayConfig& config) {
         "Schluessel <input name=secret value='%s'> "
         "(derselbe Wert auf jeden Knoten)<br>"
         "Name <input name=host value='%s'><br>"
+        "Admin-Kennwort <input name=admin type=password> (mindestens 4 Zeichen)<br>"
         "<button>Speichern</button></form>",
         FW_VERSION, config.wifi_ssid, config.secret, config.hostname);
     server.send(200, "text/html; charset=utf-8", page);
@@ -122,6 +123,16 @@ void WifiUplink::portal(GatewayConfig& config) {
     if (config.wifi_ssid[0] == '\0' || config.secret[0] == '\0') {
       server.send(400, "text/plain; charset=utf-8", "SSID und Schluessel sind noetig");
       return;
+    }
+    if (server.arg("admin").length() < 4) {
+      server.send(400, "text/plain; charset=utf-8", "Admin-Kennwort mindestens 4 Zeichen");
+      return;
+    }
+    {
+      Preferences prefs;
+      prefs.begin("funkmelder", false);
+      prefs.putString("admin", server.arg("admin"));
+      prefs.end();
     }
     save(config);
     server.send(200, "text/plain; charset=utf-8", "Gespeichert, Neustart");
@@ -151,6 +162,56 @@ bool WifiUplink::start(GatewayConfig& config) {
     portal(config);
   }
   return connected();
+}
+
+bool WifiUplink::loadAdminPassword(char* out, std::size_t cap) const {
+  if (out == nullptr || cap == 0) {
+    return false;
+  }
+  Preferences prefs;
+  prefs.begin("funkmelder", true);
+  const String value = prefs.getString("admin", "");
+  prefs.end();
+  if (value.length() == 0) {
+    out[0] = '\0';
+    return false;
+  }
+  std::snprintf(out, cap, "%s", value.c_str());
+  return true;
+}
+
+bool WifiUplink::storeAdminPassword(const char* password) {
+  if (password == nullptr || std::strlen(password) < 4) {
+    return false;
+  }
+  Preferences prefs;
+  prefs.begin("funkmelder", false);
+  prefs.putString("admin", password);
+  prefs.end();
+  return true;
+}
+
+bool WifiUplink::storeWifi(const char* ssid, const char* psk) {
+  if (ssid == nullptr || ssid[0] == '\0') {
+    return false;
+  }
+  Preferences prefs;
+  prefs.begin("funkmelder", false);
+  prefs.putString("ssid", ssid);
+  if (psk != nullptr && psk[0] != '\0') {
+    prefs.putString("psk", psk);
+  }
+  prefs.end();
+  String saved;
+  if (psk == nullptr || psk[0] == '\0') {
+    Preferences again;
+    again.begin("funkmelder", true);
+    saved = again.getString("psk", "");
+    again.end();
+  }
+  WiFi.disconnect();
+  WiFi.begin(ssid, (psk != nullptr && psk[0] != '\0') ? psk : saved.c_str());
+  return true;
 }
 
 void WifiUplink::loop() {

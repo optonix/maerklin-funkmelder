@@ -1,0 +1,380 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Funkmelder</title>
+<style>
+:root {
+  --bg: #f3efe6;
+  --bg2: #e7e1d4;
+  --card: #fffdf8;
+  --ink: #1c1914;
+  --muted: #6d665c;
+  --line: #e3dacc;
+  --accent: #0c6b52;
+  --accent-ink: #f4fff9;
+  --occupied: #c5362b;
+  --free: #1d8a4b;
+  --warn: #9a5b12;
+  --bad: #9f2d2d;
+  --shadow: 0 10px 30px rgba(60, 42, 20, 0.08);
+  --radius: 16px;
+}
+html[data-theme="dark"] {
+  --bg: #12110e;
+  --bg2: #1c1a16;
+  --card: #221f1a;
+  --ink: #f6f1e8;
+  --muted: #b3aa9e;
+  --line: #3a342c;
+  --accent: #3dbe9a;
+  --accent-ink: #06281f;
+  --occupied: #ff7468;
+  --free: #4ade80;
+  --warn: #f5b14a;
+  --bad: #ff8d86;
+  --shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.45 "Segoe UI", system-ui, sans-serif; }
+button, input, select { font: inherit; color: inherit; }
+button { cursor: pointer; }
+a { color: var(--accent); }
+header {
+  position: sticky; top: 0; z-index: 5;
+  display: flex; gap: 12px; align-items: center; flex-wrap: wrap;
+  padding: 14px 18px; background: color-mix(in srgb, var(--bg) 88%, transparent);
+  backdrop-filter: blur(10px); border-bottom: 1px solid var(--line);
+}
+.mark { font-weight: 750; letter-spacing: -0.03em; font-size: 20px; }
+.mark span { color: var(--accent); }
+nav { display: flex; gap: 6px; flex-wrap: wrap; }
+nav button, .ghost, .primary, .danger {
+  border: 1px solid var(--line); background: var(--card); border-radius: 999px; padding: 7px 12px;
+}
+nav button.active { background: var(--ink); color: var(--bg); border-color: var(--ink); }
+.primary { background: var(--accent); color: var(--accent-ink); border-color: transparent; }
+.danger { background: transparent; color: var(--bad); border-color: var(--bad); }
+.spacer { flex: 1; }
+main { max-width: 1100px; margin: 0 auto; padding: 18px; }
+.row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 12px; margin-top: 14px; }
+.card, .panel {
+  background: var(--card); border: 1px solid var(--line); border-radius: var(--radius);
+  box-shadow: var(--shadow); padding: 14px 16px;
+}
+.card.fresh { outline: 2px solid var(--accent); }
+.card h2 { margin: 0 0 2px; font-size: 18px; }
+.muted { color: var(--muted); }
+.lamps { display: flex; gap: 8px; margin: 12px 0; }
+.lamp { display: flex; align-items: center; gap: 6px; }
+.dot { width: 14px; height: 14px; border-radius: 50%; background: var(--free); box-shadow: inset 0 0 0 2px rgba(0,0,0,.08); }
+.dot.on { background: var(--occupied); box-shadow: 0 0 0 4px color-mix(in srgb, var(--occupied) 25%, transparent); }
+.meta { display: flex; flex-wrap: wrap; gap: 8px 14px; font-size: 13px; }
+.pill { border-radius: 999px; padding: 2px 8px; background: var(--bg2); }
+.pill.ok { color: var(--free); } .pill.gaps, .pill.stale { color: var(--warn); }
+input, select {
+  background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; width: 100%;
+}
+label { display: grid; gap: 4px; font-size: 13px; color: var(--muted); }
+.form { display: grid; gap: 10px; }
+.map { display: grid; grid-template-columns: repeat(10, 1fr); gap: 4px; margin-top: 12px; }
+.cell {
+  aspect-ratio: 1; border-radius: 6px; background: var(--bg2); display: grid; place-items: center;
+  font-size: 11px; color: var(--muted); position: relative;
+}
+.cell.used { color: var(--accent-ink); }
+.cell.hot { outline: 2px solid var(--occupied); }
+dialog { border: 0; border-radius: 18px; padding: 18px; background: var(--card); color: var(--ink); max-width: 420px; box-shadow: var(--shadow); }
+dialog::backdrop { background: rgba(0,0,0,.45); }
+.bar { height: 8px; background: var(--bg2); border-radius: 99px; overflow: hidden; }
+.bar > div { height: 100%; width: 0; background: var(--accent); }
+.toast { position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%); background: var(--ink); color: var(--bg); padding: 10px 14px; border-radius: 12px; display: none; }
+@media (max-width: 720px) {
+  .map { grid-template-columns: repeat(8, 1fr); }
+  header { padding: 10px 12px; }
+}
+</style>
+</head>
+<body>
+<header>
+  <div class="mark">Funk<span>melder</span></div>
+  <nav>
+    <button data-go="dash" class="active">Übersicht</button>
+    <button data-go="learn">Lernen</button>
+    <button data-go="map">Adressen</button>
+    <button data-go="settings">Einstellungen</button>
+  </nav>
+  <div class="spacer"></div>
+  <button id="theme" class="ghost" type="button">Hell/Dunkel</button>
+</header>
+<main id="app"></main>
+<dialog id="login"><form method="dialog" class="form" id="login-form">
+  <h2 id="login-title">Anmeldung</h2>
+  <p class="muted" id="login-help">Schreibaktionen brauchen das Kennwort aus der Ersteinrichtung.</p>
+  <label>Kennwort<input id="login-pw" type="password" autocomplete="current-password"></label>
+  <button class="primary" type="submit">Weiter</button>
+</form></dialog>
+<div class="toast" id="toast"></div>
+<script>
+const $ = (s, r=document) => r.querySelector(s);
+const app = $("#app");
+let snap = null;
+let token = sessionStorage.getItem("fm-token") || "";
+let route = "dash";
+let query = "";
+let selected = "";
+const colors = ["#0c6b52","#1d4e89","#9a5b12","#7a3e6d","#2f6f4e","#8a3d32","#3d5a80","#6b4f2a"];
+
+function theme(next) {
+  const asked = new URLSearchParams(location.search).get("theme");
+  const mode = next || asked || localStorage.getItem("fm-theme") || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+  document.documentElement.dataset.theme = mode;
+  localStorage.setItem("fm-theme", mode);
+}
+theme();
+$("#theme").onclick = () => theme(document.documentElement.dataset.theme === "dark" ? "light" : "dark");
+const hashes = { dash: "#/", learn: "#/lernen", map: "#/adressen", settings: "#/einstellungen" };
+const fromHash = { "": "dash", "#/": "dash", "#/lernen": "learn", "#/adressen": "map", "#/einstellungen": "settings" };
+document.querySelectorAll("nav button").forEach(b => b.onclick = () => { location.hash = hashes[b.dataset.go]; });
+window.addEventListener("hashchange", () => { route = fromHash[location.hash] || "dash"; selected = ""; paint(); });
+route = fromHash[location.hash] || "dash";
+
+function toast(text) {
+  const el = $("#toast");
+  el.textContent = text;
+  el.style.display = "block";
+  setTimeout(() => el.style.display = "none", 2400);
+}
+function esc(s) { return String(s ?? "").replace(/[&<>"']/g, c => ({ "&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;" }[c])); }
+function age(ms) {
+  if (!ms) return "noch nie";
+  const s = Math.round(ms / 1000);
+  if (s < 60) return "vor " + s + " s";
+  const m = Math.round(s / 60);
+  if (m < 90) return "vor " + m + " min";
+  return "vor " + Math.round(m / 60) + " h";
+}
+function volts(mv) { return mv ? (mv / 1000).toFixed(2) + " V" : "–"; }
+async function api(path, fields, raw) {
+  const headers = {};
+  if (token) headers["X-Token"] = token;
+  let body, content;
+  if (raw) { body = raw; headers["Content-Type"] = "application/json"; }
+  else if (fields) {
+    body = new URLSearchParams(fields);
+    headers["Content-Type"] = "application/x-www-form-urlencoded";
+  }
+  const res = await fetch(path, { method: fields || raw ? "POST" : "GET", headers, body });
+  if (res.status === 401) { await login(); return api(path, fields, raw); }
+  const text = await res.text();
+  if (!res.ok) throw new Error(text || res.status);
+  try { return JSON.parse(text); } catch { return text; }
+}
+function login() {
+  return new Promise(resolve => {
+    const box = $("#login");
+    const set = !(snap && snap.password_set);
+    $("#login-title").textContent = set ? "Kennwort festlegen" : "Anmeldung";
+    $("#login-help").textContent = set ? "Beim ersten Mal wird dieses Kennwort gespeichert." : "Schreibaktionen brauchen das Kennwort.";
+    $("#login-form").onsubmit = async (ev) => {
+      ev.preventDefault();
+      const password = $("#login-pw").value;
+      const path = set ? "/api/password" : "/api/login";
+      const res = await fetch(path, { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ password }) });
+      if (!res.ok) { toast("Kennwort nicht angenommen"); return; }
+      const data = await res.json();
+      token = data.token || "";
+      sessionStorage.setItem("fm-token", token);
+      if (snap) snap.password_set = true;
+      box.close();
+      resolve();
+    };
+    box.showModal();
+  });
+}
+function lamps(node) {
+  let html = "";
+  for (let i = 0; i < node.channels; i++) {
+    const on = (node.mask & (1 << i)) !== 0;
+    html += `<span class="lamp"><i class="dot${on ? " on" : ""}"></i>K${i + 1}</span>`;
+  }
+  return html;
+}
+function card(node) {
+  const fresh = node.learned_age_ms && node.learned_age_ms < 600000;
+  return `<article class="card${fresh ? " fresh" : ""}" data-mac="${esc(node.mac)}">
+    <h2>${esc(node.name || node.mac)}</h2>
+    <div class="muted">${esc(node.note || "Kein Ort hinterlegt")} · ${esc(node.mac)}</div>
+    <div class="lamps">${lamps(node)}</div>
+    <div class="meta">
+      <span>${node.rssi} dBm</span><span>${volts(node.vcc_mv)}</span>
+      <span>${esc(node.fw || "–")}</span><span>${age(node.age_ms)}</span>
+      <span class="pill ${esc(node.health)}">${node.health === "ok" ? "in Ordnung" : node.health === "gaps" ? "Lücken " + node.gaps : "still"}</span>
+      <span>R-BUS ${node.base}${node.channels > 1 ? "–" + (node.base + node.channels - 1) : ""}</span>
+    </div></article>`;
+}
+function paint() {
+  document.querySelectorAll("nav button").forEach(b => b.classList.toggle("active", b.dataset.go === route));
+  if (!snap) { app.innerHTML = "<p>Verbinde …</p>"; return; }
+  if (route === "dash") paintDash();
+  else if (route === "learn") paintLearn();
+  else if (route === "map") paintMap();
+  else if (route === "node") paintNode();
+  else paintSettings();
+}
+function paintDash() {
+  const q = query.toLowerCase();
+  const nodes = (snap.nodes || []).filter(n => !q || (n.name + n.note + n.mac).toLowerCase().includes(q));
+  app.innerHTML = `<div class="row"><input id="q" placeholder="Suchen nach Name, Ort oder MAC" value="${esc(query)}"><span class="muted">${nodes.length} Knoten · Kanal ${snap.gateway_channel} · ${esc(snap.firmware || "")}</span></div>
+    <div class="cards">${nodes.map(card).join("") || "<p class=muted>Noch keine Knoten. Unter Lernen erscheinen neue Melder.</p>"}</div>`;
+  $("#q").oninput = (e) => { query = e.target.value; const pos = e.target.selectionStart; paintDash(); $("#q").focus(); $("#q").setSelectionRange(pos, pos); };
+  app.querySelectorAll(".card").forEach(el => el.onclick = () => { selected = el.dataset.mac; route = "node"; paint(); });
+}
+function paintNode() {
+  const node = (snap.nodes || []).find(n => n.mac === selected);
+  if (!node) { route = "dash"; paint(); return; }
+  app.innerHTML = `<article class="panel form">
+    <h2>${esc(node.name || node.mac)}</h2>
+    <div class="lamps">${lamps(node)}</div>
+    <label>Name<input id="name" value="${esc(node.name)}"></label>
+    <label>Ort / Gleis<input id="note" value="${esc(node.note)}"></label>
+    <div class="row">
+      <label>Eingänge<select id="ch">${[1,2,3,4].map(n => `<option${n===node.channels?" selected":""}>${n}</option>`).join("")}</select></label>
+      <label>R-BUS-Start<input id="base" type="number" min="1" max="160" value="${node.base}"></label>
+    </div>
+    <p class="muted" id="fit"></p>
+    <div class="row">
+      <button class="primary" id="save" type="button">Speichern</button>
+      <button id="cfg" type="button">Konfigurationsmodus starten</button>
+      <button id="ota" type="button">Firmware-Update</button>
+      <button class="danger" id="del" type="button">Entfernen</button>
+    </div>
+    <p class="muted">Firmware ${esc(node.fw || "unbekannt")} · ${node.rssi} dBm · ${volts(node.vcc_mv)} · ${age(node.age_ms)} · Lücken ${node.gaps}</p>
+  </article>`;
+  const check = async () => {
+    const base = $("#base").value, channels = $("#ch").value;
+    try {
+      const r = await api("/api/check", { mac: node.mac, base, channels });
+      $("#fit").textContent = r.ok ? "Adressblock ist frei." : "Konflikt: " + (r.error || "belegt");
+    } catch (e) { $("#fit").textContent = e.message; }
+  };
+  $("#base").oninput = check; $("#ch").onchange = check; check();
+  $("#save").onclick = async () => {
+    try {
+      await api("/api/meta", { mac: node.mac, name: $("#name").value, note: $("#note").value });
+      await api("/api/nodes", { mac: node.mac, base: $("#base").value, channels: $("#ch").value, name: $("#name").value });
+      if (String($("#ch").value) !== String(node.channels)) await api("/api/channels", { mac: node.mac, channels: $("#ch").value });
+      toast("Gespeichert");
+      await refresh();
+    } catch (e) { toast(e.message); }
+  };
+  $("#cfg").onclick = async () => { try { await api("/api/config", { mac: node.mac }); toast("Befehl unterwegs. Der Knoten öffnet das Portal beim nächsten Kontakt."); } catch (e) { toast(e.message); } };
+  $("#ota").onclick = async () => {
+    try {
+      await api("/api/config", { mac: node.mac });
+      toast("Konfigmodus angefordert. Danach das WLAN Funkmelder-XXXX öffnen und die .bin dort laden. Das Fenster bleibt 5 Minuten.");
+    } catch (e) { toast(e.message); }
+  };
+  $("#del").onclick = async () => {
+    if (!confirm("Knoten aus dem Gateway nehmen?")) return;
+    try { await api("/api/nodes", { mac: node.mac, forget: "1" }); route = "dash"; toast("Entfernt"); await refresh(); } catch (e) { toast(e.message); }
+  };
+}
+function paintLearn() {
+  const left = snap.learn_remaining_ms;
+  const clock = left === 4294967295 ? "dauerhaft an" : left ? Math.floor(left / 60000) + " min " + Math.floor((left % 60000) / 1000) + " s" : "aus";
+  const fresh = (snap.nodes || []).filter(n => n.learned_age_ms && n.learned_age_ms < 600000);
+  app.innerHTML = `<article class="panel">
+    <h2>Lernmodus ${snap.learn ? "an" : "aus"}</h2>
+    <p>Countdown: <strong>${clock}</strong>. Neue Melder werden nur angezeigt, solange der Modus an ist. Nachbarn ohne Klick bleiben draußen.</p>
+    <div class="row"><button class="primary" id="on" type="button">Einschalten</button><button id="off" type="button">Ausschalten</button></div>
+  </article>
+  <h3>Neu gesehen</h3>
+  <div class="cards">${(snap.candidates || []).map(c => `<article class="card fresh"><h2>${esc(c.mac)}</h2><div class="muted">${c.rssi} dBm · Kanal ${c.channel} · ${age(c.age_ms)}</div><button class="primary adopt" data-mac="${esc(c.mac)}" type="button">Übernehmen</button></article>`).join("") || "<p class=muted>Keine wartenden Melder.</p>"}</div>
+  <h3>Gerade übernommen</h3>
+  <div class="cards">${fresh.map(card).join("") || "<p class=muted>In den letzten 10 Minuten niemand Neues.</p>"}</div>`;
+  $("#on").onclick = async () => { await api("/api/learn", { on: "1" }); await refresh(); };
+  $("#off").onclick = async () => { await api("/api/learn", { on: "0" }); await refresh(); };
+  app.querySelectorAll(".adopt").forEach(b => b.onclick = async () => { try { await api("/api/adopt", { mac: b.dataset.mac }); toast("Übernommen"); await refresh(); } catch (e) { toast(e.message); } });
+}
+function paintMap() {
+  const used = {};
+  (snap.nodes || []).forEach((n, i) => {
+    for (let k = 0; k < n.channels; k++) used[n.base + k] = { name: n.name || n.mac, color: colors[i % colors.length], hot: (n.mask & (1 << k)) !== 0 };
+  });
+  let cells = "";
+  for (let a = 1; a <= 160; a++) {
+    const u = used[a];
+    cells += `<div class="cell${u ? " used" : ""}${u && u.hot ? " hot" : ""}" title="${u ? esc(u.name) : "frei"}" style="${u ? "background:" + u.color : ""}">${a}</div>`;
+  }
+  app.innerHTML = `<article class="panel"><h2>R-BUS 1–160</h2><p class="muted">Jede Farbe ist ein Knoten. Ein Rand markiert einen belegten Eingang. Dieselbe Nummer trägt man in iTrain oder Rocrail ein.</p><div class="map">${cells}</div></article>`;
+}
+function paintSettings() {
+  app.innerHTML = `<div class="cards">
+    <article class="panel form"><h2>WLAN</h2>
+      <label>SSID<input id="ssid" value="${esc(snap.ssid || "")}"></label>
+      <label>Passwort<input id="psk" type="password" placeholder="unverändert lassen"></label>
+      <button class="primary" id="wifi" type="button">Speichern und neu verbinden</button></article>
+    <article class="panel form"><h2>Anlage</h2>
+      <label>Installationsschlüssel<input id="secret" type="password" placeholder="nur ersetzen, wenn nötig"></label>
+      <p class="muted">Derselbe Schlüssel steht in jedem Knoten. Wer ihn ändert, muss die Knoten neu beschreiben.</p>
+      <button id="secret-btn" type="button">Schlüssel ersetzen</button>
+      <label>Neues Admin-Kennwort<input id="npw" type="password"></label>
+      <button id="pw" type="button">Kennwort ändern</button></article>
+    <article class="panel"><h2>Z21</h2>
+      <p>IP ${esc(snap.ip || "–")}<br>Port ${snap.z21_port}<br>Verbundene Clients ${snap.z21_clients}</p>
+      <p class="muted">iTrain und Rocrail sprechen dieses Gateway als Z21-Zentrale an. Es liefert nur Rückmelder.</p></article>
+    <article class="panel form"><h2>Gateway-Firmware</h2>
+      <input id="file" type="file" accept=".bin">
+      <div class="bar"><div id="prog"></div></div>
+      <button class="primary" id="upload" type="button">Hochladen</button></article>
+    <article class="panel form"><h2>Sicherung</h2>
+      <button id="exp" type="button">Zuordnung herunterladen</button>
+      <input id="imp" type="file" accept="application/json,.json">
+      <button id="restore" type="button">JSON einspielen</button>
+      <button class="danger" id="reboot" type="button">Gateway neu starten</button></article>
+  </div>`;
+  $("#wifi").onclick = async () => { try { await api("/api/wifi", { ssid: $("#ssid").value, psk: $("#psk").value }); toast("WLAN gespeichert"); } catch (e) { toast(e.message); } };
+  $("#secret-btn").onclick = async () => { try { await api("/api/secret", { secret: $("#secret").value }); toast("Schlüssel gespeichert"); } catch (e) { toast(e.message); } };
+  $("#pw").onclick = async () => { try { const data = await api("/api/password", { password: $("#npw").value }); token = data.token || token; sessionStorage.setItem("fm-token", token); toast("Kennwort geändert"); } catch (e) { toast(e.message); } };
+  $("#exp").onclick = () => { window.location = "/api/export"; };
+  $("#restore").onclick = async () => {
+    const file = $("#imp").files[0]; if (!file) return;
+    try { await api("/api/import", null, await file.text()); toast("Zuordnung ersetzt"); await refresh(); } catch (e) { toast(e.message); }
+  };
+  $("#reboot").onclick = async () => { try { await api("/api/reboot", { yes: "1" }); toast("Startet neu"); } catch (e) { toast(e.message); } };
+  $("#upload").onclick = () => {
+    const file = $("#file").files[0]; if (!file) return;
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", "/api/ota");
+    xhr.setRequestHeader("X-Token", token);
+    xhr.upload.onprogress = (ev) => { if (ev.lengthComputable) $("#prog").style.width = (100 * ev.loaded / ev.total) + "%"; };
+    xhr.onload = () => toast(xhr.status === 200 ? "Firmware übernommen, Neustart" : xhr.responseText);
+    const body = new FormData();
+    body.append("firmware", file);
+    xhr.send(body);
+  };
+}
+async function refresh() {
+  try { snap = await (await fetch("/api/snapshot")).json(); if (route !== "node" || document.activeElement.tagName !== "INPUT") paint(); }
+  catch (e) { if (!snap) app.innerHTML = "<p>Keine Daten.</p>"; }
+}
+function live() {
+  const proto = location.protocol === "https:" ? "wss" : "ws";
+  const port = location.port === "8765" ? "" : ":81";
+  if (!port) return;
+  try {
+    const ws = new WebSocket(`${proto}://${location.hostname}${port}/`);
+    ws.onmessage = (ev) => { snap = JSON.parse(ev.data); if (route !== "node" || document.activeElement.tagName !== "INPUT") paint(); };
+    ws.onclose = () => setTimeout(live, 2000);
+  } catch (e) {}
+}
+if (window.__PREVIEW) { snap = window.__PREVIEW; paint(); }
+refresh();
+setInterval(refresh, 2000);
+live();
+</script>
+</body>
+</html>

@@ -130,7 +130,7 @@ funkmelder::MacAddress selfMac() {
 
 void test_initial_report_then_occupy_and_release_delay() {
   Env env(testConfig(), selfMac());
-  TEST_ASSERT_TRUE(env.pump(20, 1));
+  TEST_ASSERT_TRUE(env.pump(20, 2));
   funkmelder::DecodedFrame frame;
   TEST_ASSERT_TRUE(funkmelder::decodeFrame(env.radio.last_.data(), env.radio.last_.size(), frame));
   TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(funkmelder::PacketType::Occupancy),
@@ -138,7 +138,7 @@ void test_initial_report_then_occupy_and_release_delay() {
   TEST_ASSERT_EQUAL_UINT8(0x00, frame.occupied_mask);
 
   env.inputs.levels_[0] = false;
-  TEST_ASSERT_TRUE(env.pump(20, 2));
+  TEST_ASSERT_TRUE(env.pump(20, 4));
   TEST_ASSERT_TRUE(funkmelder::decodeFrame(env.radio.last_.data(), env.radio.last_.size(), frame));
   TEST_ASSERT_EQUAL_UINT8(0x01, frame.occupied_mask);
 
@@ -151,15 +151,15 @@ void test_initial_report_then_occupy_and_release_delay() {
   TEST_ASSERT_EQUAL_INT(sends_before_glitch, env.radio.sends_);
 
   env.inputs.levels_[0] = true;
-  TEST_ASSERT_TRUE(env.pump(30, sends_before_glitch + 1));
+  TEST_ASSERT_TRUE(env.pump(30, sends_before_glitch + 2));
   TEST_ASSERT_TRUE(funkmelder::decodeFrame(env.radio.last_.data(), env.radio.last_.size(), frame));
   TEST_ASSERT_EQUAL_UINT8(0x00, frame.occupied_mask);
 }
 
 void test_heartbeat_without_change() {
   Env env(testConfig(), selfMac());
-  TEST_ASSERT_TRUE(env.pump(20, 1));
-  TEST_ASSERT_TRUE(env.pump(40, 2));
+  TEST_ASSERT_TRUE(env.pump(20, 2));
+  TEST_ASSERT_TRUE(env.pump(40, 4));
   funkmelder::DecodedFrame frame;
   TEST_ASSERT_TRUE(funkmelder::decodeFrame(env.radio.last_.data(), env.radio.last_.size(), frame));
   TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(funkmelder::PacketType::Heartbeat),
@@ -198,7 +198,7 @@ void test_signed_command_during_listen_opens_portal() {
   cfg.rx_window_ms = 80;
   cfg.heartbeat_ms = 10000;
   Env env(cfg, selfMac());
-  TEST_ASSERT_TRUE(env.pump(20, 1));
+  TEST_ASSERT_TRUE(env.pump(20, 2));
   funkmelder::AuthCommand command;
   command.target = selfMac();
   command.sequence = 1;

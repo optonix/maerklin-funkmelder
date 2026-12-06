@@ -10,6 +10,66 @@
 namespace funkmelder {
 namespace {
 
+void jsonEscape(const char* in, char* out, std::size_t cap) {
+  if (out == nullptr || cap == 0) {
+    return;
+  }
+  std::size_t w = 0;
+  if (in == nullptr) {
+    out[0] = '\0';
+    return;
+  }
+  for (std::size_t i = 0; in[i] != '\0' && w + 2 < cap; ++i) {
+    const char c = in[i];
+    if (c == '"' || c == '\\') {
+      if (w + 3 >= cap) {
+        break;
+      }
+      out[w++] = '\\';
+    }
+    if (static_cast<unsigned char>(c) < 32) {
+      continue;
+    }
+    out[w++] = c;
+  }
+  out[w] = '\0';
+}
+
+const char* findToken(const char* p, const char* key) {
+  char pattern[24];
+  std::snprintf(pattern, sizeof(pattern), "\"%s\"", key);
+  const char* hit = std::strstr(p, pattern);
+  if (hit == nullptr) {
+    return nullptr;
+  }
+  hit += std::strlen(pattern);
+  while (*hit == ' ' || *hit == ':') {
+    ++hit;
+  }
+  return hit;
+}
+
+bool readJsonString(const char* p, char* out, std::size_t cap) {
+  if (p == nullptr || *p != '"') {
+    return false;
+  }
+  ++p;
+  std::size_t w = 0;
+  while (*p != '\0' && *p != '"') {
+    char c = *p++;
+    if (c == '\\' && *p != '\0') {
+      c = *p++;
+    }
+    if (w + 1 < cap) {
+      out[w++] = c;
+    }
+  }
+  if (cap > 0) {
+    out[w < cap ? w : cap - 1] = '\0';
+  }
+  return true;
+}
+
 bool urlDecode(const char* in, char* out, std::size_t cap) {
   if (in == nullptr || out == nullptr || cap == 0) {
     return false;
@@ -167,14 +227,29 @@ std::size_t writeNodesJson(const NodeRegistry& registry, uint8_t gateway_channel
     const uint32_t age =
         node->last_seen_ms == 0 ? 0 : static_cast<uint32_t>(now_ms - node->last_seen_ms);
     const int mismatch = node->last_wifi_channel != 0 && node->last_wifi_channel != gateway_channel;
-    char item[192];
+    char name[48];
+    char note[64];
+    char fw[24];
+    jsonEscape(node->name, name, sizeof(name));
+    jsonEscape(node->note, note, sizeof(note));
+    jsonEscape(node->fw_version, fw, sizeof(fw));
+    const NodeHealth health = nodeHealth(*node, now_ms);
+    const char* health_name = health == NodeHealth::Ok     ? "ok"
+                              : health == NodeHealth::Gaps ? "gaps"
+                                                           : "stale";
+    const uint32_t learned_age =
+        node->learned_ms == 0 ? 0 : static_cast<uint32_t>(now_ms - node->learned_ms);
+    char item[420];
     const int n = std::snprintf(
         item, sizeof(item),
-        "%s{\"mac\":\"%s\",\"name\":\"%s\",\"base\":%u,\"channels\":%u,\"mask\":%u,\"rssi\":%d,"
-        "\"gaps\":%u,\"vcc_mv\":%u,\"wifi_channel\":%u,\"channel_mismatch\":%s,\"age_ms\":%lu}",
-        first ? "" : ",", mac, node->name, node->base_address, node->channel_count, node->last_mask,
-        node->last_rssi, node->gap_count, node->vcc_mv, node->last_wifi_channel,
-        mismatch ? "true" : "false", static_cast<unsigned long>(age));
+        "%s{\"mac\":\"%s\",\"name\":\"%s\",\"note\":\"%s\",\"fw\":\"%s\",\"base\":%u,\"channels\":%"
+        "u,"
+        "\"mask\":%u,\"rssi\":%d,\"gaps\":%u,\"vcc_mv\":%u,\"wifi_channel\":%u,"
+        "\"channel_mismatch\":%s,\"age_ms\":%lu,\"learned_age_ms\":%lu,\"health\":\"%s\"}",
+        first ? "" : ",", mac, name, note, fw, node->base_address, node->channel_count,
+        node->last_mask, node->last_rssi, node->gap_count, node->vcc_mv, node->last_wifi_channel,
+        mismatch ? "true" : "false", static_cast<unsigned long>(age),
+        static_cast<unsigned long>(node->learned_ms == 0 ? 0 : learned_age), health_name);
     if (n < 0 || static_cast<std::size_t>(used) + static_cast<std::size_t>(n) + 3 >= cap) {
       return 0;
     }
@@ -221,6 +296,133 @@ std::size_t writeFeedbackJson(const FeedbackModel& feedback, char* out, std::siz
   out[used++] = '}';
   out[used] = '\0';
   return static_cast<std::size_t>(used);
+}
+
+NodeHealth nodeHealth(const NodeRecord& node, uint32_t now_ms, uint32_t stale_after_ms) {
+  if (node.gap_count > 0) {
+    return NodeHealth::Gaps;
+  }
+  if (node.last_seen_ms != 0 &&
+      static_cast<uint32_t>(now_ms - node.last_seen_ms) > stale_after_ms) {
+    return NodeHealth::Stale;
+  }
+  return NodeHealth::Ok;
+}
+
+std::size_t writeMappingBackup(const NodeRegistry& registry, char* out, std::size_t cap) {
+  if (out == nullptr || cap < 32) {
+    return 0;
+  }
+  int used = std::snprintf(out, cap, "{\"version\":1,\"nodes\":[");
+  if (used < 0 || static_cast<std::size_t>(used) >= cap) {
+    return 0;
+  }
+  bool first = true;
+  for (std::size_t i = 0; i < kMaxNodes; ++i) {
+    const NodeRecord* node = registry.at(i);
+    if (node == nullptr || !node->used) {
+      continue;
+    }
+    char mac[18];
+    char name[48];
+    char note[64];
+    formatMac(node->mac, mac, sizeof(mac));
+    jsonEscape(node->name, name, sizeof(name));
+    jsonEscape(node->note, note, sizeof(note));
+    char item[180];
+    const int n = std::snprintf(
+        item, sizeof(item),
+        "%s{\"mac\":\"%s\",\"name\":\"%s\",\"note\":\"%s\",\"base\":%u,\"channels\":%u}",
+        first ? "" : ",", mac, name, note, node->base_address, node->channel_count);
+    if (n < 0 || static_cast<std::size_t>(used) + static_cast<std::size_t>(n) + 3 >= cap) {
+      return 0;
+    }
+    std::memcpy(out + used, item, static_cast<std::size_t>(n));
+    used += n;
+    first = false;
+  }
+  if (static_cast<std::size_t>(used) + 3 >= cap) {
+    return 0;
+  }
+  out[used++] = ']';
+  out[used++] = '}';
+  out[used] = '\0';
+  return static_cast<std::size_t>(used);
+}
+
+bool restoreMappingBackup(NodeRegistry& registry, const char* json, char* error,
+                          std::size_t error_cap) {
+  MappingNode* rows = nullptr;
+  auto fail = [&](const char* text) {
+    delete[] rows;
+    rows = nullptr;
+    if (error != nullptr && error_cap > 0) {
+      std::snprintf(error, error_cap, "%s", text);
+    }
+    return false;
+  };
+  if (json == nullptr) {
+    return fail("leer");
+  }
+  rows = new MappingNode[kMaxNodes];
+  std::size_t count = 0;
+  const char* p = json;
+  while ((p = std::strstr(p, "\"mac\"")) != nullptr && count < kMaxNodes) {
+    const char* end = std::strchr(p, '}');
+    if (end == nullptr) {
+      return fail("JSON unvollstaendig");
+    }
+    char object[240];
+    const std::size_t span = static_cast<std::size_t>(end - p);
+    if (span >= sizeof(object)) {
+      return fail("Eintrag zu lang");
+    }
+    std::memcpy(object, p, span);
+    object[span] = '\0';
+    const char* mac_at = findToken(object, "mac");
+    const char* name_at = findToken(object, "name");
+    const char* note_at = findToken(object, "note");
+    const char* base_at = findToken(object, "base");
+    const char* ch_at = findToken(object, "channels");
+    MappingNode row;
+    char mac[18];
+    if (!readJsonString(mac_at, mac, sizeof(mac)) || !parseMac(mac, row.mac)) {
+      return fail("MAC ungueltig");
+    }
+    row.name[0] = '\0';
+    row.note[0] = '\0';
+    if (name_at != nullptr && *name_at == '"') {
+      readJsonString(name_at, row.name, sizeof(row.name));
+    }
+    if (note_at != nullptr && *note_at == '"') {
+      readJsonString(note_at, row.note, sizeof(row.note));
+    }
+    if (base_at == nullptr || ch_at == nullptr) {
+      return fail("Adresse fehlt");
+    }
+    const unsigned long base = std::strtoul(base_at, nullptr, 10);
+    const unsigned long channels = std::strtoul(ch_at, nullptr, 10);
+    if (!validInputCount(static_cast<uint8_t>(channels)) || base == 0 || base > 160) {
+      return fail("Kanalzahl oder Adresse ungueltig");
+    }
+    row.base = static_cast<uint16_t>(base);
+    row.channels = static_cast<uint8_t>(channels);
+    rows[count++] = row;
+    p = end + 1;
+  }
+  NodeRegistry* fresh = new NodeRegistry();
+  for (std::size_t i = 0; i < count; ++i) {
+    if (!fresh->fits(rows[i].mac, rows[i].base, rows[i].channels) ||
+        !fresh->assign(rows[i].mac, rows[i].base, rows[i].channels, rows[i].name)) {
+      delete fresh;
+      return fail("Adressen ueberlappen");
+    }
+    fresh->setMeta(rows[i].mac, nullptr, rows[i].note);
+  }
+  registry = *fresh;
+  delete fresh;
+  delete[] rows;
+  return true;
 }
 
 }  // namespace funkmelder

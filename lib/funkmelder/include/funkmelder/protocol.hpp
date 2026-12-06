@@ -35,6 +35,7 @@ enum class PacketType : uint8_t {
   Ack = 5,
   Probe = 6,
   AuthCommand = 7,
+  Info = 8,  // short firmware tag in bytes 12..21
 };
 
 constexpr std::size_t kAirCapacity = 64;
@@ -81,9 +82,11 @@ struct DecodedFrame {
   uint8_t wifi_channel = 0;
   uint16_t vcc_mv = 0;
   uint32_t uptime_ms = 0;
+  char info_text[11]{};
 };
 
 bool encodeFrame(const DecodedFrame& frame, uint8_t out[kFrameSize]);
+bool encodeInfo(const MacAddress& node, uint8_t wifi_channel, const char* text, uint8_t out[kFrameSize]);
 bool decodeFrame(const uint8_t* data, std::size_t length, DecodedFrame& out);
 
 // Authenticated command. HMAC-SHA256 (first 16 bytes) over the header, keyed by

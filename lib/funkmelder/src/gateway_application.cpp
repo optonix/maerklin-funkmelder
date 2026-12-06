@@ -1,6 +1,8 @@
 #include "funkmelder/gateway_application.hpp"
 
 #include "funkmelder/sha256.hpp"
+#include "funkmelder/config.hpp"
+#include "funkmelder/status_api.hpp"
 
 #include <cstdio>
 #include <cstring>
@@ -86,8 +88,18 @@ void GatewayApplication::poll() {
     if (!decodeFrame(buffer, length, frame)) {
       continue;
     }
+    if (frame.type == PacketType::Info) {
+      NodeRecord* known = registry_.findMutable(frame.node_id);
+      if (known != nullptr && frame.info_text[0] != '\0') {
+        std::snprintf(known->fw_version, sizeof(known->fw_version), "%s", frame.info_text);
+      }
+      continue;
+    }
     if (frame.type == PacketType::Probe) {
       const bool known = registry_.find(frame.node_id) != nullptr;
+      if (!known && learn_.enabled(clock_.millis())) {
+        rememberCandidate(frame.node_id, rssi, beacons_.channel(), clock_.millis());
+      }
       if (known || learn_.enabled(clock_.millis())) {
         DecodedFrame beacon;
         fillBeacon(beacon, frame.sequence);
@@ -184,6 +196,12 @@ void GatewayApplication::setSharedSecret(const char* secret) {
     return;
   }
   std::snprintf(config_.secret, sizeof(config_.secret), "%s", secret);
+  if (store_ != nullptr) {
+    char text[320];
+    if (writeGatewayConfig(config_, text, sizeof(text))) {
+      store_->saveBlob("gateway.cfg", reinterpret_cast<const uint8_t*>(text), std::strlen(text));
+    }
+  }
 }
 
 void GatewayApplication::observeChannel(uint8_t channel, uint32_t now_ms) {
@@ -319,6 +337,79 @@ bool GatewayApplication::setNodeChannels(const MacAddress& mac, uint8_t count) {
       break;
     }
   }
+  return true;
+}
+
+void GatewayApplication::rememberCandidate(const MacAddress& mac, int8_t rssi, uint8_t channel,
+                                           uint32_t now_ms) {
+  if (mac.isZero() || registry_.find(mac) != nullptr) {
+    return;
+  }
+  Candidate* slot = nullptr;
+  for (Candidate& item : candidates_) {
+    if (item.seen_ms != 0 && item.mac == mac) {
+      slot = &item;
+      break;
+    }
+    if (item.seen_ms == 0 && slot == nullptr) {
+      slot = &item;
+    }
+  }
+  if (slot == nullptr) {
+    slot = &candidates_[0];
+  }
+  slot->mac = mac;
+  slot->rssi = rssi;
+  slot->channel = channel;
+  slot->seen_ms = now_ms == 0 ? 1 : now_ms;
+}
+
+std::size_t GatewayApplication::candidates(Candidate* out, std::size_t cap) const {
+  std::size_t n = 0;
+  if (out == nullptr) {
+    return 0;
+  }
+  for (const Candidate& item : candidates_) {
+    if (item.seen_ms == 0 || n >= cap) {
+      continue;
+    }
+    out[n++] = item;
+  }
+  return n;
+}
+
+bool GatewayApplication::adopt(const MacAddress& mac) {
+  const Candidate* found = nullptr;
+  for (const Candidate& item : candidates_) {
+    if (item.seen_ms != 0 && item.mac == mac) {
+      found = &item;
+      break;
+    }
+  }
+  if (found == nullptr || registry_.find(mac) != nullptr) {
+    return false;
+  }
+  const uint16_t base = registry_.findFreeBase(1);
+  if (base == 0 || !assignNode(mac, base, 1, nullptr)) {
+    return false;
+  }
+  for (Candidate& item : candidates_) {
+    if (item.mac == mac) {
+      item = Candidate{};
+    }
+  }
+  return true;
+}
+
+bool GatewayApplication::importMapping(const char* json, char* error, std::size_t error_cap) {
+  if (!restoreMappingBackup(registry_, json, error, error_cap)) {
+    return false;
+  }
+  for (uint16_t address = 1; address <= FeedbackModel::kInputCount; ++address) {
+    feedback_.set(address, false);
+  }
+  registry_.restoreFeedback(feedback_);
+  persist();
   return true;
 }
 

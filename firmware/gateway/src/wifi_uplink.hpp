@@ -15,6 +15,9 @@ public:
   void loop();
   bool connected() const { return WiFi.status() == WL_CONNECTED; }
   uint8_t channel() const;
+  bool loadAdminPassword(char* out, std::size_t cap) const;
+  bool storeAdminPassword(const char* password);
+  bool storeWifi(const char* ssid, const char* psk);
 
 private:
   bool load(GatewayConfig& config);

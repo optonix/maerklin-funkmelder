@@ -68,7 +68,8 @@ bool decodeFrame(const uint8_t* data, std::size_t length, DecodedFrame& out) {
   }
   const uint8_t type = data[3];
   if (type < static_cast<uint8_t>(PacketType::Occupancy) ||
-      type > static_cast<uint8_t>(PacketType::Probe)) {
+      type > static_cast<uint8_t>(PacketType::Info) ||
+      type == static_cast<uint8_t>(PacketType::AuthCommand)) {
     return false;
   }
   out.type = static_cast<PacketType>(type);
@@ -80,6 +81,36 @@ bool decodeFrame(const uint8_t* data, std::size_t length, DecodedFrame& out) {
   out.wifi_channel = data[15];
   out.vcc_mv = readLe16(data + 16);
   out.uptime_ms = readLe32(data + 18);
+  out.info_text[0] = '\0';
+  if (out.type == PacketType::Info) {
+    std::size_t n = 0;
+    while (n < 10 && data[12 + n] >= 32 && data[12 + n] < 127) {
+      out.info_text[n] = static_cast<char>(data[12 + n]);
+      ++n;
+    }
+    out.info_text[n] = '\0';
+  }
+  return true;
+}
+
+bool encodeInfo(const MacAddress& node, uint8_t wifi_channel, const char* text,
+                uint8_t out[kFrameSize]) {
+  DecodedFrame frame;
+  frame.type = PacketType::Info;
+  frame.node_id = node;
+  frame.wifi_channel = wifi_channel;
+  if (!encodeFrame(frame, out)) {
+    return false;
+  }
+  std::memset(out + 12, 0, 10);
+  if (text != nullptr) {
+    std::size_t n = std::strlen(text);
+    if (n > 10) {
+      n = 10;
+    }
+    std::memcpy(out + 12, text, n);
+  }
+  writeLe16(out + 22, crc16CcittFalse(out, 22));
   return true;
 }
 
