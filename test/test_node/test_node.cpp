@@ -156,6 +156,19 @@ void test_initial_report_then_occupy_and_release_delay() {
   TEST_ASSERT_EQUAL_UINT8(0x00, frame.occupied_mask);
 }
 
+void test_initial_report_supports_all_valid_channel_counts() {
+  for (uint8_t channels = 1; channels <= 4; ++channels) {
+    funkmelder::NodeConfig cfg = testConfig();
+    cfg.channel_count = channels;
+    Env env(cfg, selfMac());
+    TEST_ASSERT_TRUE(cfg.configured());
+    TEST_ASSERT_TRUE(env.pump(20, 1));
+    funkmelder::DecodedFrame frame;
+    TEST_ASSERT_TRUE(funkmelder::decodeFrame(env.radio.last_.data(), env.radio.last_.size(), frame));
+    TEST_ASSERT_EQUAL_UINT8(channels, frame.channel_count);
+  }
+}
+
 void test_heartbeat_without_change() {
   Env env(testConfig(), selfMac());
   TEST_ASSERT_TRUE(env.pump(20, 2));
@@ -216,6 +229,7 @@ void test_signed_command_during_listen_opens_portal() {
 int runTests() {
   UNITY_BEGIN();
   RUN_TEST(test_initial_report_then_occupy_and_release_delay);
+  RUN_TEST(test_initial_report_supports_all_valid_channel_counts);
   RUN_TEST(test_heartbeat_without_change);
   RUN_TEST(test_unconfigured_node_discovers_gateway_before_portal);
   RUN_TEST(test_signed_command_during_listen_opens_portal);
