@@ -1,9 +1,11 @@
 #include "funkmelder/config.hpp"
 
+#include <cerrno>
 #include <cctype>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 
 namespace funkmelder {
 namespace {
@@ -47,8 +49,10 @@ bool parseU32(const char* text, uint32_t& out) {
     return false;
   }
   char* end = nullptr;
+  errno = 0;
   const unsigned long value = std::strtoul(text, &end, 10);
-  if (end == text) {
+  if (end == text || *end != '\0' || errno == ERANGE ||
+      value > std::numeric_limits<uint32_t>::max()) {
     return false;
   }
   out = static_cast<uint32_t>(value);
@@ -94,7 +98,7 @@ bool parseNodeConfig(const char* text, NodeConfig& out) {
       copyText(cfg.name, sizeof(cfg.name), value);
     } else if (keyEquals(body, "channels", &value)) {
       uint32_t channels = 0;
-      if (!parseU32(value, channels) || !validInputCount(static_cast<uint8_t>(channels))) {
+      if (!parseU32(value, channels) || channels < 1 || channels > 4) {
         return false;
       }
       cfg.channel_count = static_cast<uint8_t>(channels);

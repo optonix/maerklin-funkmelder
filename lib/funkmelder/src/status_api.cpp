@@ -2,10 +2,12 @@
 
 #include "funkmelder/config.hpp"
 
+#include <cerrno>
 #include <cctype>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 
 namespace funkmelder {
 namespace {
@@ -133,8 +135,22 @@ bool parseNumber(const char* p, uint32_t& out) {
     return false;
   }
   char* end = nullptr;
-  out = static_cast<uint32_t>(std::strtoul(p, &end, 10));
-  return end != p;
+  errno = 0;
+  const unsigned long value = std::strtoul(p, &end, 10);
+  if (end == p || errno == ERANGE || value > std::numeric_limits<uint32_t>::max()) {
+    return false;
+  }
+  if (*end == '"') {
+    ++end;
+  }
+  while (*end == ' ' || *end == '\t' || *end == '\r' || *end == '\n') {
+    ++end;
+  }
+  if (*end != '\0' && *end != ',' && *end != '}' && *end != '&') {
+    return false;
+  }
+  out = static_cast<uint32_t>(value);
+  return true;
 }
 
 bool parseMacField(const char* p, MacAddress& mac) {
@@ -182,8 +198,7 @@ bool parseAssignment(const char* body, NodeAssignment& out) {
         base > FeedbackModel::kInputCount) {
       return false;
     }
-    if (!parseNumber(findKey(body, "channels"), channels) ||
-        !validInputCount(static_cast<uint8_t>(channels))) {
+    if (!parseNumber(findKey(body, "channels"), channels) || channels < 1 || channels > 4) {
       return false;
     }
     parsed.base_address = static_cast<uint16_t>(base);

@@ -34,7 +34,7 @@ struct NodeConfig {
   char firmware[12] = {'d', 'e', 'v', '\0'};
 
   bool configured() const {
-    return !gateway.isZero() && (channel_count == 2 || channel_count == 4);
+    return !gateway.isZero() && channel_count >= 1 && channel_count <= 4;
   }
 };
 

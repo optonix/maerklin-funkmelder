@@ -63,6 +63,16 @@ void test_mapping_backup_rejects_overlap_and_restores_note() {
   TEST_ASSERT_EQUAL_STRING("Schatten", again.find(b)->note);
 }
 
+void test_assignment_rejects_overflow_and_trailing_text() {
+  funkmelder::NodeAssignment assignment;
+  TEST_ASSERT_FALSE(funkmelder::parseAssignment(
+      "{\"mac\":\"AA:BB:CC:DD:EE:10\",\"base\":1,\"channels\":257}", assignment));
+  TEST_ASSERT_FALSE(funkmelder::parseAssignment(
+      "{\"mac\":\"AA:BB:CC:DD:EE:10\",\"base\":1,\"channels\":4294967296}", assignment));
+  TEST_ASSERT_FALSE(funkmelder::parseAssignment(
+      "mac=AA%3ABB%3ACC%3ADD%3AEE%3A10&base=1&channels=2xyz", assignment));
+}
+
 void test_health_and_info_frame() {
   funkmelder::NodeRecord node;
   node.last_seen_ms = 1000;
@@ -105,6 +115,7 @@ int runTests() {
   UNITY_BEGIN();
   RUN_TEST(test_admin_password_and_token);
   RUN_TEST(test_mapping_backup_rejects_overlap_and_restores_note);
+  RUN_TEST(test_assignment_rejects_overflow_and_trailing_text);
   RUN_TEST(test_health_and_info_frame);
   RUN_TEST(test_old_registry_blob_still_loads);
   return UNITY_END();
