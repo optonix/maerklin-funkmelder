@@ -74,6 +74,28 @@ void test_log_json_escape() {
   TEST_ASSERT_NOT_NULL(strstr(out, "WLAN \\\"Anlage\\\" ok"));
 }
 
+void test_parse_log_config_form_urlencoded() {
+  funkmelder::LogMode mode = funkmelder::LogMode::Compact;
+  bool melder = false;
+  bool clear = false;
+  TEST_ASSERT_TRUE(funkmelder::parseLogConfigBody("mode=verbose&melder_debug=1", mode, &melder,
+                                                   clear));
+  TEST_ASSERT_EQUAL(static_cast<int>(funkmelder::LogMode::Verbose), static_cast<int>(mode));
+  TEST_ASSERT_TRUE(melder);
+  TEST_ASSERT_FALSE(clear);
+}
+
+void test_parse_log_config_json_body() {
+  funkmelder::LogMode mode = funkmelder::LogMode::Verbose;
+  bool melder = true;
+  bool clear = false;
+  TEST_ASSERT_TRUE(funkmelder::parseLogConfigBody(R"({"mode":"off","melder_debug":false,"clear":true})",
+                                                  mode, &melder, clear));
+  TEST_ASSERT_EQUAL(static_cast<int>(funkmelder::LogMode::Off), static_cast<int>(mode));
+  TEST_ASSERT_FALSE(melder);
+  TEST_ASSERT_TRUE(clear);
+}
+
 void test_gateway_back_to_back_frames() {
   funkmelder::AirRxQueue q;
   uint8_t mac[6] = {0x84, 0xF3, 0xEB, 0x99, 0xEA, 0x51};
@@ -108,6 +130,8 @@ int main(int, char**) {
   RUN_TEST(test_event_log_verbose_and_overflow);
   RUN_TEST(test_air_rx_queue_drops_overflow);
   RUN_TEST(test_log_json_escape);
+  RUN_TEST(test_parse_log_config_form_urlencoded);
+  RUN_TEST(test_parse_log_config_json_body);
   RUN_TEST(test_gateway_back_to_back_frames);
   return UNITY_END();
 }
