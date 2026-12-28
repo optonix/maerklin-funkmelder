@@ -45,7 +45,8 @@ void runConfigPortal(NodeConfig& config, NodeStore& store, uint32_t timeout_ms) 
 
   ESP8266WebServer server(80);
   server.on("/", HTTP_GET, [&]() {
-    char page[2048];
+    // ESP8266 Arduino stack is 4 KB; keep the HTML page off that stack.
+    static char page[2048];
     std::snprintf(page, sizeof(page),
                   "<!doctype html><meta charset=utf-8><title>Funkmelder</title>"
                   "<h1>Funkmelder einrichten</h1>"

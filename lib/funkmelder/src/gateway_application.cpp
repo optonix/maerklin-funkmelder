@@ -26,12 +26,11 @@ void GatewayApplication::loadRegistry() {
   if (store_ == nullptr) {
     return;
   }
-  uint8_t buffer[kRegistryStoreBytes];
   std::size_t length = 0;
-  if (!store_->loadBlob(kRegistryKey, buffer, sizeof(buffer), &length)) {
+  if (!store_->loadBlob(kRegistryKey, registry_blob_, sizeof(registry_blob_), &length)) {
     return;
   }
-  if (registry_.deserialize(buffer, length)) {
+  if (registry_.deserialize(registry_blob_, length)) {
     registry_.restoreFeedback(feedback_);
   }
 }
@@ -40,9 +39,8 @@ void GatewayApplication::persist() {
   if (store_ == nullptr || !registry_.dirty()) {
     return;
   }
-  uint8_t buffer[kRegistryStoreBytes];
-  const std::size_t length = registry_.serialize(buffer, sizeof(buffer));
-  if (length > 0 && store_->saveBlob(kRegistryKey, buffer, length)) {
+  const std::size_t length = registry_.serialize(registry_blob_, sizeof(registry_blob_));
+  if (length > 0 && store_->saveBlob(kRegistryKey, registry_blob_, length)) {
     registry_.clearDirty();
   }
 }
