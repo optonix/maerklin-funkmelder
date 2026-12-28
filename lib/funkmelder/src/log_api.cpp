@@ -67,6 +67,61 @@ bool append(char* out, std::size_t cap, std::size_t& used, const char* text) {
   return true;
 }
 
+bool formatLogEntryLine(const EventLogEntry& entry, bool first, char* line, std::size_t cap) {
+  char mac_text[20];
+  char msg_esc[96];
+  char mac_json[24] = "null";
+  if (entry.has_mac && formatMac(entry.node_mac, mac_text, sizeof(mac_text))) {
+    std::snprintf(mac_json, sizeof(mac_json), "\"%s\"", mac_text);
+  }
+  if (!jsonEscape(entry.message, msg_esc, sizeof(msg_esc))) {
+    return false;
+  }
+  const int n = std::snprintf(
+      line, cap,
+      "%s{\"seq\":%lu,\"uptime_ms\":%lu,\"source\":\"%s\",\"mac\":%s,\"category\":\"%s\","
+      "\"level\":\"%s\",\"message\":\"%s\"}",
+      first ? "" : ",", static_cast<unsigned long>(entry.seq),
+      static_cast<unsigned long>(entry.uptime_ms), logSourceName(entry.source), mac_json,
+      logCategoryName(entry.category), logLevelName(entry.level), msg_esc);
+  return n > 0 && static_cast<std::size_t>(n) < cap;
+}
+
+bool writeLogsJsonBody(const EventLog& log, uint32_t now_ms, const uint16_t* match_indices,
+                       std::size_t match_count, std::size_t skip_oldest, char* out, std::size_t cap,
+                       std::size_t& used) {
+  used = 0;
+  char chunk[192];
+  std::snprintf(
+      chunk, sizeof(chunk),
+      "{\"config\":{\"mode\":\"%s\",\"melder_debug\":%s,\"melder_debug_remaining_ms\":%lu,"
+      "\"latest_seq\":%lu},\"entries\":[",
+      logModeName(log.mode()), log.melderDebug() ? "true" : "false",
+      static_cast<unsigned long>(log.melderDebugRemainingMs(now_ms)),
+      static_cast<unsigned long>(log.latestSeq()));
+  if (!append(out, cap, used, chunk)) {
+    return false;
+  }
+  char line[256];
+  EventLogEntry entry;
+  const std::size_t start = skip_oldest < match_count ? skip_oldest : match_count;
+  for (std::size_t i = start; i < match_count; ++i) {
+    if (!log.entryAt(match_indices[i], entry)) {
+      return false;
+    }
+    if (!formatLogEntryLine(entry, i == start, line, sizeof(line))) {
+      return false;
+    }
+    if (!append(out, cap, used, line)) {
+      return false;
+    }
+  }
+  if (!append(out, cap, used, "]}")) {
+    return false;
+  }
+  return true;
+}
+
 bool matchesSearch(const NodeRegistry* registry, const EventLogEntry& entry, const char* search) {
   if (search == nullptr || search[0] == '\0') {
     return true;
@@ -98,6 +153,17 @@ bool matchesSearch(const NodeRegistry* registry, const EventLogEntry& entry, con
     }
   }
   return false;
+}
+
+bool entryMatches(const NodeRegistry* registry, const EventLogEntry& entry, const LogQuery& query,
+                  const char* search) {
+  if (entry.seq <= query.since_seq) {
+    return false;
+  }
+  if (query.filter_by_source && entry.source != query.source_filter) {
+    return false;
+  }
+  return matchesSearch(registry, entry, search);
 }
 
 const char* findValue(const char* body, const char* key) {
@@ -183,67 +249,38 @@ std::size_t writeLogConfigJson(const EventLog& log, uint32_t now_ms, char* out, 
 
 std::size_t writeLogsJson(const EventLog& log, const NodeRegistry* registry, const LogQuery& query,
                           uint32_t now_ms, char* out, std::size_t cap) {
-  if (out == nullptr || cap < 256) {
+  if (out == nullptr || cap < 128) {
     return 0;
   }
-  std::size_t used = 0;
-  char chunk[192];
-  std::snprintf(
-      chunk, sizeof(chunk),
-      "{\"config\":{\"mode\":\"%s\",\"melder_debug\":%s,\"melder_debug_remaining_ms\":%lu,"
-      "\"latest_seq\":%lu},\"entries\":[",
-      logModeName(log.mode()), log.melderDebug() ? "true" : "false",
-      static_cast<unsigned long>(log.melderDebugRemainingMs(now_ms)),
-      static_cast<unsigned long>(log.latestSeq()));
-  if (!append(out, cap, used, chunk)) {
-    return 0;
-  }
-  bool first = true;
-  char mac_text[20];
-  char msg_esc[96];
-  char line[256];
-  const char* search =
-      query.search[0] != '\0' ? query.search : nullptr;
-  for (std::size_t i = 0; i < log.count(); ++i) {
+  const char* search = query.search[0] != '\0' ? query.search : nullptr;
+  uint16_t match_indices[EventLog::kCapacity];
+  std::size_t match_count = 0;
+  for (std::size_t i = 0; i < log.count() && match_count < EventLog::kCapacity; ++i) {
     EventLogEntry entry;
     if (!log.entryAt(i, entry)) {
       continue;
     }
-    if (entry.seq <= query.since_seq) {
+    if (!entryMatches(registry, entry, query, search)) {
       continue;
     }
-    if (query.filter_by_source && entry.source != query.source_filter) {
-      continue;
-    }
-    if (!matchesSearch(registry, entry, search)) {
-      continue;
-    }
-    char mac_json[24] = "null";
-    if (entry.has_mac && formatMac(entry.node_mac, mac_text, sizeof(mac_text))) {
-      std::snprintf(mac_json, sizeof(mac_json), "\"%s\"", mac_text);
-    }
-    if (!jsonEscape(entry.message, msg_esc, sizeof(msg_esc))) {
-      continue;
-    }
-    const int n = std::snprintf(
-        line, sizeof(line),
-        "%s{\"seq\":%lu,\"uptime_ms\":%lu,\"source\":\"%s\",\"mac\":%s,\"category\":\"%s\","
-        "\"level\":\"%s\",\"message\":\"%s\"}",
-        first ? "" : ",", static_cast<unsigned long>(entry.seq),
-        static_cast<unsigned long>(entry.uptime_ms), logSourceName(entry.source), mac_json,
-        logCategoryName(entry.category), logLevelName(entry.level), msg_esc);
-    if (n < 0) {
-      return 0;
-    }
-    if (!append(out, cap, used, line)) {
-      return 0;
-    }
-    first = false;
+    match_indices[match_count++] = static_cast<uint16_t>(i);
   }
-  if (!append(out, cap, used, "]}")) {
-    return 0;
+
+  std::size_t skip = 0;
+  std::size_t used = 0;
+  while (skip <= match_count) {
+    if (writeLogsJsonBody(log, now_ms, match_indices, match_count, skip, out, cap, used)) {
+      return used;
+    }
+    if (match_count == 0 || skip >= match_count) {
+      break;
+    }
+    ++skip;
   }
-  return used;
+  if (writeLogsJsonBody(log, now_ms, match_indices, 0, 0, out, cap, used)) {
+    return used;
+  }
+  return 0;
 }
 
 }  // namespace funkmelder
