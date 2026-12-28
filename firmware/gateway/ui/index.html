@@ -98,6 +98,10 @@ dialog::backdrop { background: rgba(0,0,0,.45); }
 .ota-meta { font-size: 13px; }
 button:disabled { opacity: 0.55; cursor: not-allowed; }
 .toast { position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%); background: var(--ink); color: var(--bg); padding: 10px 14px; border-radius: 12px; display: none; }
+.log-table, .log-table th, .log-table td, .log-scroll, #log-body {
+  -webkit-user-select: text;
+  user-select: text;
+}
 .log-table { width: 100%; border-collapse: collapse; font-size: 13px; margin-top: 10px; }
 .log-table th, .log-table td { border-bottom: 1px solid var(--line); padding: 6px 8px; text-align: left; vertical-align: top; }
 .log-table tr:hover td { background: var(--bg2); }
