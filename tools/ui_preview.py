@@ -114,6 +114,10 @@ class Handler(BaseHTTPRequestHandler):
             body = b'{"ok":true}'
         if self.path.startswith("/api/logs"):
             body = json.dumps(LOGS["config"]).encode()
+        if self.path.startswith("/api/firmware/gateway/github") or self.path.startswith(
+            "/api/firmware/node/github"
+        ):
+            body = b'{"ok":true}'
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.end_headers()

@@ -1,6 +1,8 @@
 #include "web.hpp"
 
 #include "board.hpp"
+#include "github_fetch.hpp"
+#include "funkmelder/github_release.hpp"
 #include "funkmelder/log_api.hpp"
 #include "funkmelder/status_api.hpp"
 #include "ui_gz.hpp"
@@ -102,6 +104,12 @@ void StatusSite::begin() {
       [this]() { handleNodeImageUpload(); });
   server_.on("/api/firmware/update", HTTP_POST, [this]() {
     if (guard()) handleFirmwareUpdate();
+  });
+  server_.on("/api/firmware/gateway/github", HTTP_POST, [this]() {
+    if (guard()) handleGatewayGithub();
+  });
+  server_.on("/api/firmware/node/github", HTTP_POST, [this]() {
+    if (guard()) handleNodeGithub();
   });
   server_.on("/firmware/node.bin", HTTP_GET, [this]() { handleNodeImageDownload(); });
   server_.begin();
@@ -477,6 +485,53 @@ void StatusSite::handleFirmwareUpdate() {
     return;
   }
   server_.send(200, "text/plain; charset=utf-8", "ok");
+}
+
+void StatusSite::handleGatewayGithub() {
+  const String url = server_.arg("url");
+#if defined(FUNKMELDER_GATEWAY_WIFI)
+  const GithubReleaseAssetKind kind = GithubReleaseAssetKind::GatewayEsp32DevOta;
+#else
+  const GithubReleaseAssetKind kind = GithubReleaseAssetKind::GatewayWt32Eth01Ota;
+#endif
+  if (!isAllowedGithubReleaseAssetUrl(url.c_str()) ||
+      !githubReleaseAssetMatches(url.c_str(), kind)) {
+    sendJson(400, "{\"error\":\"url\"}");
+    return;
+  }
+  char error[96]{};
+  const uint32_t now = millis();
+  if (!downloadGatewayOtaFromGithub(url.c_str(), log_, now, error, sizeof(error))) {
+    char body[128];
+    std::snprintf(body, sizeof(body), "{\"error\":\"%s\"}", error);
+    sendJson(500, body);
+    return;
+  }
+  sendJson(200, "{\"ok\":true}");
+  delay(200);
+  ESP.restart();
+}
+
+void StatusSite::handleNodeGithub() {
+  const String url = server_.arg("url");
+  const String version = server_.arg("version");
+  if (!isAllowedGithubReleaseAssetUrl(url.c_str()) ||
+      !githubReleaseAssetMatches(url.c_str(), GithubReleaseAssetKind::NodeFirmware)) {
+    sendJson(400, "{\"error\":\"url\"}");
+    return;
+  }
+  char error[96]{};
+  const uint32_t now = millis();
+  const char* ver = version.length() > 0 ? version.c_str() : "unknown";
+  if (!downloadNodeImageFromGithub(url.c_str(), ver, log_, now, error, sizeof(error))) {
+    char body[128];
+    std::snprintf(body, sizeof(body), "{\"error\":\"%s\"}", error);
+    sendJson(500, body);
+    return;
+  }
+  app_.firmwareQueue().setTargetVersion(ver);
+  app_.firmwareQueue().setImageReady(true);
+  sendJson(200, "{\"ok\":true}");
 }
 
 void StatusSite::handleNodeImageDownload() {

@@ -242,7 +242,10 @@ function paint() {
   else if (route === "learn") paintLearn();
   else if (route === "map") paintMap();
   else if (route === "firmware") paintFirmware();
-  else if (route === "log") paintLog();
+  else if (route === "log") {
+    if ($("#log-shell")) updateLogTable();
+    else mountLogShell();
+  }
   else if (route === "node") paintNode();
   else paintSettings();
 }
@@ -263,6 +266,34 @@ function logCategoryLabel(cat) {
 function logLevelLabel(level) {
   return ({ error: "Fehler", warn: "Warnung", info: "Info", debug: "Debug" })[level] || level;
 }
+function formBusy() {
+  const el = document.activeElement;
+  if (!el || !app.contains(el)) return false;
+  const tag = el.tagName;
+  return tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA";
+}
+function updateLogStatus() {
+  const hint = $("#log-melder-hint");
+  if (!hint) return;
+  const cfg = logData && logData.config ? logData.config : null;
+  const melderLeft = cfg && cfg.melder_debug_remaining_ms ? formatUptime(cfg.melder_debug_remaining_ms) : "aus";
+  hint.textContent = melderLeft;
+  const count = $("#log-count");
+  if (count && cfg && cfg.latest_seq != null) count.textContent = String(cfg.latest_seq);
+}
+function updateLogTable() {
+  const body = $("#log-body");
+  if (!body) return;
+  const rows = (logData && logData.entries) || [];
+  body.innerHTML = rows.length ? rows.map(r => `<tr>
+    <td>${(r.uptime_ms / 1000).toFixed(1)} s</td>
+    <td>${esc(logSourceLabel(r))}</td>
+    <td><span class="badge">${esc(logCategoryLabel(r.category))}</span></td>
+    <td><span class="badge level-${esc(r.level)}">${esc(logLevelLabel(r.level))}</span></td>
+    <td>${esc(r.message)}</td>
+  </tr>`).join("") : `<tr><td colspan="5" class="muted">Noch keine Einträge.</td></tr>`;
+  updateLogStatus();
+}
 async function refreshLog(full) {
   try {
     const params = new URLSearchParams();
@@ -278,21 +309,20 @@ async function refreshLog(full) {
       logData.entries = (logData.entries || []).concat(data.entries || []);
     }
     if (data.config && data.config.latest_seq) logSince = data.config.latest_seq;
-    if (route === "log") paintLog(false);
+    if (route === "log") updateLogTable();
   } catch (e) { if (route === "log") toast(e.message); }
 }
-function paintLog(render = true) {
-  if (render) {
-    const cfg = logData && logData.config ? logData.config : { mode: "compact", melder_debug: false, melder_debug_remaining_ms: 0 };
-    const melderLeft = cfg.melder_debug_remaining_ms ? formatUptime(cfg.melder_debug_remaining_ms) : "aus";
-    app.innerHTML = `<article class="panel form">
-      <h2>Gateway- & Melder-Log</h2>
+function mountLogShell() {
+  const cfg = logData && logData.config ? logData.config : { mode: "compact", melder_debug: false, melder_debug_remaining_ms: 0, latest_seq: 0 };
+  const melderLeft = cfg.melder_debug_remaining_ms ? formatUptime(cfg.melder_debug_remaining_ms) : "aus";
+  app.innerHTML = `<article class="panel form" id="log-shell">
+      <h2>Gateway- & Melder-Log <span class="muted" id="log-count">${esc(String(cfg.latest_seq || 0))}</span></h2>
       <p class="muted">Kompakt protokolliert Fehler und wichtige Zustandswechsel. Ausführlich zeigt jedes ESP-NOW-Paket. Melder-Debug schaltet nach 15 Minuten automatisch ab.</p>
-      <div class="row">
+      <div class="row" id="log-toolbar">
         <label>Modus<select id="log-mode">
           ${["off","compact","verbose"].map(m => `<option value="${m}"${cfg.mode===m?" selected":""}>${logModeLabels[m]}</option>`).join("")}
         </select></label>
-        <label><span>Melder-Debug (${melderLeft})</span>
+        <label><span>Melder-Debug (<span id="log-melder-hint">${melderLeft}</span>)</span>
           <select id="log-melder"><option value="0"${!cfg.melder_debug?" selected":""}>Aus</option><option value="1"${cfg.melder_debug?" selected":""}>An (15 min)</option></select>
         </label>
         <label>Aktualisierung<select id="log-live"><option value="1"${logRefresh?" selected":""}>Auto</option><option value="0"${!logRefresh?" selected":""}>Pause</option></select></label>
@@ -325,7 +355,7 @@ function paintLog(render = true) {
     };
     $("#log-clear").onclick = async () => {
       if (!confirm("Log im Gateway leeren?")) return;
-      try { await api("/api/logs/clear", {}); logSince = 0; logData = { entries: [], config: logData && logData.config }; paintLog(); toast("Log geleert"); }
+      try { await api("/api/logs/clear", {}); logSince = 0; logData = { entries: [], config: logData && logData.config }; updateLogTable(); toast("Log geleert"); }
       catch (e) { toast(e.message); }
     };
     $("#log-copy").onclick = async () => {
@@ -337,19 +367,13 @@ function paintLog(render = true) {
     $("#log-live").onchange = (e) => { logRefresh = e.target.value === "1"; setupLogTimer(); };
     $("#log-filter").onchange = (e) => { logFilter = e.target.value; logSince = 0; refreshLog(true); };
     $("#log-q").onchange = (e) => { logQuery = e.target.value; logSince = 0; refreshLog(true); };
-    setupLogTimer();
-    if (!logData) refreshLog(true);
-  }
-  const body = $("#log-body");
-  if (!body) return;
-  const rows = (logData && logData.entries) || [];
-  body.innerHTML = rows.length ? rows.map(r => `<tr>
-    <td>${(r.uptime_ms / 1000).toFixed(1)} s</td>
-    <td>${esc(logSourceLabel(r))}</td>
-    <td><span class="badge">${esc(logCategoryLabel(r.category))}</span></td>
-    <td><span class="badge level-${esc(r.level)}">${esc(logLevelLabel(r.level))}</span></td>
-    <td>${esc(r.message)}</td>
-  </tr>`).join("") : `<tr><td colspan="5" class="muted">Noch keine Einträge.</td></tr>`;
+  setupLogTimer();
+  if (!logData) refreshLog(true);
+  else updateLogTable();
+}
+function paintLog() {
+  if ($("#log-shell")) updateLogTable();
+  else mountLogShell();
 }
 function setupLogTimer() {
   if (logTimer) clearInterval(logTimer);
@@ -536,9 +560,8 @@ function paintFirmware() {
       if (!releaseInfo || !releaseInfo.assets) await loadRelease();
       const url = assetUrl(gwAsset);
       if (!url) throw new Error("Kein passendes Gateway-OTA-Abbild im Release");
-      const blob = await (await fetch(url)).blob();
-      await uploadBlob("/api/ota", blob, "gateway-ota.bin");
-      toast("Gateway übernimmt die Firmware");
+      await api("/api/firmware/gateway/github", { url });
+      toast("Gateway lädt Firmware von GitHub und startet neu");
     } catch (e) { toast(e.message); }
   };
   $("#gw-local").onclick = async () => {
@@ -557,8 +580,10 @@ function paintFirmware() {
       if (!releaseInfo || !releaseInfo.assets) await loadRelease();
       const url = assetUrl(nodeAsset);
       if (!url) throw new Error("Kein Knoten-Abbild im Release");
-      const blob = await (await fetch(url)).blob();
-      await storeNode(blob, "funkmelder-node.bin", latest);
+      await api("/api/firmware/node/github", { url, version: latest || "unknown" });
+      toast("Knoten-Abbild von GitHub gespeichert");
+      await loadFirmware();
+      paintFirmware();
     } catch (e) { toast(e.message); }
   };
   $("#node-local").onclick = async () => {
@@ -630,8 +655,11 @@ async function refresh() {
   try {
     snap = await (await fetch("/api/snapshot")).json();
     if (route === "firmware") await loadFirmware();
-    const busy = document.activeElement && (document.activeElement.tagName === "INPUT" || document.activeElement.tagName === "SELECT");
-    if ((route !== "node" && route !== "firmware" && route !== "log") || !busy) paint();
+    if (route === "log") {
+      if ($("#log-body") && !formBusy()) updateLogTable();
+      return;
+    }
+    if ((route !== "node" && route !== "firmware") || !formBusy()) paint();
   } catch (e) { if (!snap) app.innerHTML = "<p>Keine Daten.</p>"; }
 }
 function live() {
@@ -640,7 +668,16 @@ function live() {
   if (!port) return;
   try {
     const ws = new WebSocket(`${proto}://${location.hostname}${port}/`);
-    ws.onmessage = (ev) => { try { snap = JSON.parse(ev.data); const busy = document.activeElement && document.activeElement.tagName === "INPUT"; if ((route !== "node" && route !== "firmware" && route !== "log") || !busy) paint(); } catch (e) {} };
+    ws.onmessage = (ev) => {
+      try {
+        snap = JSON.parse(ev.data);
+        if (route === "log") {
+          if ($("#log-body") && !formBusy()) updateLogTable();
+          return;
+        }
+        if ((route !== "node" && route !== "firmware") || !formBusy()) paint();
+      } catch (e) {}
+    };
     ws.onclose = () => setTimeout(live, 2000);
   } catch (e) {}
 }
