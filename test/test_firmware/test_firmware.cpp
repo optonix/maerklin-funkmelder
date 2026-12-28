@@ -1,0 +1,95 @@
+#include <unity.h>
+
+#include "funkmelder/firmware_queue.hpp"
+#include "funkmelder/status_api.hpp"
+
+#include <cstdio>
+#include <cstring>
+
+namespace {
+
+funkmelder::MacAddress macWith(uint8_t last) {
+  funkmelder::MacAddress mac{};
+  mac.bytes[5] = last;
+  return mac;
+}
+
+}  // namespace
+
+void test_queue_runs_one_node_at_a_time_and_times_out() {
+  funkmelder::NodeRegistry registry;
+  TEST_ASSERT_TRUE(registry.assign(macWith(1), 1, 1, "A"));
+  TEST_ASSERT_TRUE(registry.assign(macWith(2), 2, 1, "B"));
+  std::snprintf(registry.findMutable(macWith(1))->fw_version,
+                sizeof(registry.findMutable(macWith(1))->fw_version), "v0.1.2");
+  std::snprintf(registry.findMutable(macWith(2))->fw_version,
+                sizeof(registry.findMutable(macWith(2))->fw_version), "v0.1.2");
+
+  funkmelder::FirmwareQueue queue;
+  queue.setImageReady(true);
+  queue.setTargetVersion("v0.1.3");
+  TEST_ASSERT_EQUAL_UINT(2, queue.enqueueOutdated(registry, 1000));
+  TEST_ASSERT_TRUE(queue.poll(1000));
+  funkmelder::MacAddress active{};
+  TEST_ASSERT_TRUE(queue.activeMac(active));
+  TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(funkmelder::NodeUpdateState::Updating),
+                          static_cast<uint8_t>(queue.stateOf(active)));
+  const funkmelder::MacAddress first = active;
+  const funkmelder::MacAddress second = first.bytes[5] == 1 ? macWith(2) : macWith(1);
+  TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(funkmelder::NodeUpdateState::Queued),
+                          static_cast<uint8_t>(queue.stateOf(second)));
+
+  queue.noteNodeVersion(first, "v0.1.3", 2000);
+  TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(funkmelder::NodeUpdateState::Done),
+                          static_cast<uint8_t>(queue.stateOf(first)));
+  TEST_ASSERT_TRUE(queue.poll(2000));
+  TEST_ASSERT_TRUE(queue.activeMac(active));
+  TEST_ASSERT_TRUE(active == second);
+
+  TEST_ASSERT_FALSE(queue.poll(2000 + funkmelder::FirmwareQueue::kUpdateTimeoutMs));
+  TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(funkmelder::NodeUpdateState::Error),
+                          static_cast<uint8_t>(queue.stateOf(second)));
+  TEST_ASSERT_FALSE(queue.busy());
+}
+
+void test_firmware_json_lists_update_status() {
+  funkmelder::NodeRegistry registry;
+  TEST_ASSERT_TRUE(registry.assign(macWith(3), 4, 1, "Hof"));
+  std::snprintf(registry.findMutable(macWith(3))->fw_version,
+                sizeof(registry.findMutable(macWith(3))->fw_version), "v0.1.2");
+  funkmelder::FirmwareQueue queue;
+  queue.setImageReady(true);
+  queue.setTargetVersion("v0.1.3");
+  TEST_ASSERT_TRUE(queue.enqueue(macWith(3), 10));
+  queue.poll(10);
+
+  funkmelder::FirmwareJsonFields fields;
+  fields.gateway_version = "v0.1.3";
+  fields.board = "esp32dev";
+  fields.target_version = "v0.1.3";
+  fields.image_ready = true;
+  fields.busy = true;
+  char json[1024];
+  TEST_ASSERT_TRUE(funkmelder::writeFirmwareJson(registry, queue, fields, json, sizeof(json)) > 0);
+  TEST_ASSERT_NOT_NULL(std::strstr(json, "\"status\":\"updating\""));
+  TEST_ASSERT_NOT_NULL(std::strstr(json, "\"board\":\"esp32dev\""));
+  TEST_ASSERT_NOT_NULL(std::strstr(json, "\"image_ready\":true"));
+}
+
+int runTests() {
+  UNITY_BEGIN();
+  RUN_TEST(test_queue_runs_one_node_at_a_time_and_times_out);
+  RUN_TEST(test_firmware_json_lists_update_status);
+  return UNITY_END();
+}
+
+#ifdef ARDUINO
+void setup() {
+  runTests();
+}
+void loop() {}
+#else
+int main() {
+  return runTests();
+}
+#endif

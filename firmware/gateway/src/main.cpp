@@ -22,7 +22,9 @@ funkmelder::WifiUplink g_wifi;
 
 funkmelder::MacAddress ownMac() {
   uint8_t raw[6] = {};
-  WiFi.macAddress(raw);
+  if (esp_wifi_get_mac(WIFI_IF_STA, raw) != ESP_OK) {
+    WiFi.macAddress(raw);
+  }
   funkmelder::MacAddress mac{};
   std::memcpy(mac.bytes, raw, 6);
   return mac;

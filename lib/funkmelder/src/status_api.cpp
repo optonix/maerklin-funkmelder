@@ -515,8 +515,10 @@ std::size_t writeSnapshotJson(const NodeRegistry& registry, const SnapshotFields
       static_cast<unsigned long>(fields.learn_remaining_ms));
   if (!snprintfFits(n, sizeof(prefix)) || !appendRaw(out, cap, used, prefix) ||
       !appendEscaped(out, cap, used, fields.firmware) ||
-      !appendRaw(out, cap, used, "\",\"ip\":\"") || !appendEscaped(out, cap, used, fields.ip) ||
-      !appendRaw(out, cap, used, "\",\"ssid\":\"") || !appendEscaped(out, cap, used, fields.ssid)) {
+      !appendRaw(out, cap, used, "\",\"board\":\"") ||
+      !appendEscaped(out, cap, used, fields.board) || !appendRaw(out, cap, used, "\",\"ip\":\"") ||
+      !appendEscaped(out, cap, used, fields.ip) || !appendRaw(out, cap, used, "\",\"ssid\":\"") ||
+      !appendEscaped(out, cap, used, fields.ssid)) {
     return 0;
   }
   char suffix[96];
@@ -543,6 +545,67 @@ std::size_t writeSnapshotJson(const NodeRegistry& registry, const SnapshotFields
     if (!snprintfFits(written, sizeof(item)) || !appendRaw(out, cap, used, item)) {
       return 0;
     }
+  }
+  if (!appendRaw(out, cap, used, "]}")) {
+    return 0;
+  }
+  return used;
+}
+
+std::size_t writeFirmwareJson(const NodeRegistry& registry, const FirmwareQueue& queue,
+                              const FirmwareJsonFields& fields, char* out, std::size_t cap) {
+  if (out == nullptr || cap < 128) {
+    return 0;
+  }
+  out[0] = '\0';
+  std::size_t used = 0;
+  if (!appendRaw(out, cap, used, "{\"gateway_version\":\"") ||
+      !appendEscaped(out, cap, used, fields.gateway_version) ||
+      !appendRaw(out, cap, used, "\",\"board\":\"") ||
+      !appendEscaped(out, cap, used, fields.board) ||
+      !appendRaw(out, cap, used, "\",\"target_version\":\"") ||
+      !appendEscaped(out, cap, used, fields.target_version) ||
+      !appendRaw(out, cap, used, "\",\"image_ready\":") ||
+      !appendRaw(out, cap, used, fields.image_ready ? "true" : "false") ||
+      !appendRaw(out, cap, used, ",\"busy\":") ||
+      !appendRaw(out, cap, used, fields.busy ? "true" : "false") ||
+      !appendRaw(out, cap, used, ",\"nodes\":[")) {
+    return 0;
+  }
+  bool first = true;
+  for (std::size_t i = 0; i < kMaxNodes; ++i) {
+    const NodeRecord* node = registry.at(i);
+    if (node == nullptr || !node->used) {
+      continue;
+    }
+    char mac[18];
+    char name[48];
+    char fw[24];
+    formatMac(node->mac, mac, sizeof(mac));
+    if (!jsonEscape(node->name, name, sizeof(name)) ||
+        !jsonEscape(node->fw_version, fw, sizeof(fw))) {
+      return 0;
+    }
+    const NodeUpdateState state = queue.stateOf(node->mac);
+    const char* status = nodeUpdateStateName(state);
+    if (state == NodeUpdateState::Idle) {
+      if (fields.target_version[0] != '\0' && node->fw_version[0] != '\0' &&
+          std::strcmp(node->fw_version, fields.target_version) == 0) {
+        status = "up-to-date";
+      } else if (fields.target_version[0] != '\0') {
+        status = "update-available";
+      } else {
+        status = "unknown";
+      }
+    }
+    char item[220];
+    const int n = std::snprintf(
+        item, sizeof(item), "%s{\"mac\":\"%s\",\"name\":\"%s\",\"fw\":\"%s\",\"status\":\"%s\"}",
+        first ? "" : ",", mac, name, fw, status);
+    if (!snprintfFits(n, sizeof(item)) || !appendRaw(out, cap, used, item)) {
+      return 0;
+    }
+    first = false;
   }
   if (!appendRaw(out, cap, used, "]}")) {
     return 0;

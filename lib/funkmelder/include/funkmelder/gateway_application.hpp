@@ -3,6 +3,7 @@
 #include "funkmelder/channel_agent.hpp"
 #include "funkmelder/config.hpp"
 #include "funkmelder/feedback_model.hpp"
+#include "funkmelder/firmware_queue.hpp"
 #include "funkmelder/ports.hpp"
 #include "funkmelder/registry.hpp"
 #include "funkmelder/z21_server.hpp"
@@ -45,6 +46,11 @@ public:
   std::size_t candidates(Candidate* out, std::size_t cap) const;
   bool adopt(const MacAddress& mac);
   bool importMapping(const char* json, char* error, std::size_t error_cap);
+  FirmwareQueue& firmwareQueue() { return firmware_; }
+  const FirmwareQueue& firmwareQueue() const { return firmware_; }
+  bool requestNodeUpdate(const MacAddress& mac);
+  std::size_t requestFleetUpdate();
+  bool otaAccessPointWanted() const { return firmware_.busy() || firmware_.queuedCount() > 0; }
   bool setNodeMeta(const MacAddress& mac, const char* name, const char* note) {
     if (!registry_.setMeta(mac, name, note)) {
       return false;
@@ -79,6 +85,7 @@ private:
   };
   RadioOrder orders_[8]{};
   Candidate candidates_[12]{};
+  FirmwareQueue firmware_{};
   // 2 + 160 * 70 = 11202 bytes. Keep this off the Arduino loopTask stack
   // (8 KB on ESP32); GatewayApplication itself is heap-allocated.
   uint8_t registry_blob_[kRegistryStoreBytes]{};
@@ -87,6 +94,8 @@ private:
   void rememberCandidate(const MacAddress& mac, int8_t rssi, uint8_t channel, uint32_t now_ms);
   bool enqueueOrder(const MacAddress& node, uint8_t command, uint8_t argument, uint32_t now_ms);
   bool sendOrder(const RadioOrder& order, uint16_t sequence, uint32_t nonce);
+  bool sendOrderWithSecret(const RadioOrder& order, uint16_t sequence, uint32_t nonce,
+                           const char* secret);
   void fillBeacon(DecodedFrame& beacon, uint16_t sequence) const;
 };
 

@@ -236,6 +236,7 @@ funkmelder::SnapshotFields sampleFields() {
   fields.learn = true;
   fields.learn_remaining_ms = 1200;
   fields.firmware = "v0.1.2";
+  fields.board = "esp32dev";
   fields.ip = "192.168.178.183";
   fields.ssid = "Anlage";
   fields.z21_port = 21105;
@@ -264,6 +265,7 @@ void test_empty_snapshot_is_valid_json() {
   assertValidJson(json);
   TEST_ASSERT_NOT_NULL(std::strstr(json, "\"nodes\":[]"));
   TEST_ASSERT_NOT_NULL(std::strstr(json, "\"candidates\":[]"));
+  TEST_ASSERT_NOT_NULL(std::strstr(json, "\"board\":\"esp32dev\""));
   TEST_ASSERT_NULL(std::strstr(json, "]},\"candidates\""));
 }
 

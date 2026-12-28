@@ -234,6 +234,8 @@ void WifiUplink::loop() {
   last_reconnect_ms_ = millis();
   Serial.println("wifi reconnect");
   WiFi.reconnect();
+  WiFi.setSleep(false);
+  esp_wifi_set_ps(WIFI_PS_NONE);
 }
 
 }  // namespace funkmelder

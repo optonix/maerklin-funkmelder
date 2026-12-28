@@ -12,8 +12,10 @@ constexpr uint8_t kWifiChannelCount = 13;
 
 struct ChannelPolicy {
   uint8_t ack_miss_limit = 3;
-  uint32_t ack_wait_ms = 40;
-  uint32_t probe_wait_ms = 40;
+  // ESP8266 Wi-Fi bring-up plus the ESP32 gateway loop can exceed 40 ms, so
+  // the node keeps the radio up long enough to hear the unicast beacon/ack.
+  uint32_t ack_wait_ms = 120;
+  uint32_t probe_wait_ms = 250;
   uint32_t scan_backoff_ms = 5000;
   uint32_t scan_backoff_max_ms = 300000;
 };

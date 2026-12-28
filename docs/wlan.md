@@ -55,7 +55,9 @@ Fehlversuch verlängert die Pause, bis höchstens 5 Minuten.
 
 Ein Ack ist ein eigener Rahmen, nicht nur die MAC-Quittung von ESP-NOW. Probes
 sind Broadcasts und bekommen keine MAC-Quittung; das Gateway antwortet mit einem
-Beacon.
+Unicast-Beacon. Der Knoten lässt das Funkteil nach dem Probe lange genug an
+(etwa 250 ms) und startet die Wartezeit erst, wenn der ESP-NOW-Versand fertig
+ist. Zwischen zwei Suchkanälen bleibt die Station oben.
 
 ## Knoten aus der Ferne ins Portal holen
 

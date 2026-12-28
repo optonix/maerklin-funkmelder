@@ -1,6 +1,7 @@
 #pragma once
 
 #include "funkmelder/feedback_model.hpp"
+#include "funkmelder/firmware_queue.hpp"
 #include "funkmelder/mac.hpp"
 #include "funkmelder/registry.hpp"
 
@@ -30,6 +31,7 @@ struct SnapshotFields {
   bool learn = false;
   uint32_t learn_remaining_ms = 0;
   const char* firmware = "";
+  const char* board = "";
   const char* ip = "";
   const char* ssid = "";
   uint16_t z21_port = 0;
@@ -48,6 +50,17 @@ struct SnapshotCandidate {
 std::size_t writeSnapshotJson(const NodeRegistry& registry, const SnapshotFields& fields,
                               const SnapshotCandidate* candidates, std::size_t candidate_count,
                               uint32_t now_ms, char* out, std::size_t cap);
+
+struct FirmwareJsonFields {
+  const char* gateway_version = "";
+  const char* board = "";
+  const char* target_version = "";
+  bool image_ready = false;
+  bool busy = false;
+};
+
+std::size_t writeFirmwareJson(const NodeRegistry& registry, const FirmwareQueue& queue,
+                              const FirmwareJsonFields& fields, char* out, std::size_t cap);
 
 enum class NodeHealth : uint8_t { Ok, Gaps, Stale };
 NodeHealth nodeHealth(const NodeRecord& node, uint32_t now_ms, uint32_t stale_after_ms = 120000);

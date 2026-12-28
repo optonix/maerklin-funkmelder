@@ -104,6 +104,7 @@ dialog::backdrop { background: rgba(0,0,0,.45); }
     <button data-go="dash" class="active">Übersicht</button>
     <button data-go="learn">Lernen</button>
     <button data-go="map">Adressen</button>
+    <button data-go="firmware">Firmware</button>
     <button data-go="settings">Einstellungen</button>
   </nav>
   <div class="spacer"></div>
@@ -135,8 +136,10 @@ function theme(next) {
 }
 theme();
 $("#theme").onclick = () => theme(document.documentElement.dataset.theme === "dark" ? "light" : "dark");
-const hashes = { dash: "#/", learn: "#/lernen", map: "#/adressen", settings: "#/einstellungen" };
-const fromHash = { "": "dash", "#/": "dash", "#/lernen": "learn", "#/adressen": "map", "#/einstellungen": "settings" };
+const hashes = { dash: "#/", learn: "#/lernen", map: "#/adressen", firmware: "#/firmware", settings: "#/einstellungen" };
+const fromHash = { "": "dash", "#/": "dash", "#/lernen": "learn", "#/adressen": "map", "#/firmware": "firmware", "#/einstellungen": "settings" };
+let releaseInfo = null;
+let firmwareInfo = null;
 document.querySelectorAll("nav button").forEach(b => b.onclick = () => { location.hash = hashes[b.dataset.go]; });
 window.addEventListener("hashchange", () => { route = fromHash[location.hash] || "dash"; selected = ""; paint(); });
 route = fromHash[location.hash] || "dash";
@@ -221,6 +224,7 @@ function paint() {
   if (route === "dash") paintDash();
   else if (route === "learn") paintLearn();
   else if (route === "map") paintMap();
+  else if (route === "firmware") paintFirmware();
   else if (route === "node") paintNode();
   else paintSettings();
 }
@@ -311,6 +315,137 @@ function paintMap() {
   }
   app.innerHTML = `<article class="panel"><h2>R-BUS 1–160</h2><p class="muted">Jede Farbe ist ein Knoten. Ein Rand markiert einen belegten Eingang. Dieselbe Nummer trägt man in iTrain oder Rocrail ein.</p><div class="map">${cells}</div></article>`;
 }
+function versionNewer(latest, installed) {
+  if (!latest) return false;
+  if (!installed || installed === "dev") return latest !== installed;
+  return latest !== installed;
+}
+function statusLabel(status) {
+  return ({
+    "up-to-date": "aktuell",
+    "update-available": "Update vorhanden",
+    queued: "eingereiht",
+    updating: "wird aktualisiert",
+    done: "fertig",
+    error: "Fehler",
+    unknown: "unbekannt",
+    idle: "bereit"
+  })[status] || status;
+}
+async function loadRelease() {
+  try {
+    const res = await fetch("https://api.github.com/repos/optonix/maerklin-funkmelder/releases/latest");
+    if (!res.ok) throw new Error("GitHub nicht erreichbar");
+    releaseInfo = await res.json();
+  } catch (e) {
+    releaseInfo = { error: e.message };
+  }
+}
+async function loadFirmware() {
+  try { firmwareInfo = await (await fetch("/api/firmware")).json(); }
+  catch (e) { firmwareInfo = firmwareInfo || { nodes: [] }; }
+}
+function assetUrl(match) {
+  const assets = (releaseInfo && releaseInfo.assets) || [];
+  const hit = assets.find(a => match(a.name || ""));
+  return hit ? hit.browser_download_url : "";
+}
+async function uploadBlob(path, blob, filename, extra) {
+  if (!token) await login();
+  const send = () => new Promise((resolve) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", path);
+    xhr.setRequestHeader("X-Token", token);
+    xhr.onload = () => resolve(xhr);
+    const body = new FormData();
+    body.append("firmware", blob, filename);
+    if (extra) Object.entries(extra).forEach(([k, v]) => body.append(k, v));
+    xhr.send(body);
+  });
+  let xhr = await send();
+  if (xhr.status === 401) { await login(); xhr = await send(); }
+  if (xhr.status !== 200) throw new Error(xhr.responseText || "Upload fehlgeschlagen");
+}
+function paintFirmware() {
+  const latest = releaseInfo && releaseInfo.tag_name ? releaseInfo.tag_name : "";
+  const gw = (firmwareInfo && firmwareInfo.gateway_version) || (snap && snap.firmware) || "";
+  const board = (firmwareInfo && firmwareInfo.board) || (snap && snap.board) || "esp32dev";
+  const gwAsset = board === "wt32-eth01"
+    ? n => n.includes("funkmelder-gateway-") && !n.includes("esp32dev") && n.endsWith("-ota.bin")
+    : n => n.includes("gateway-esp32dev") && n.endsWith("-ota.bin");
+  const nodeAsset = n => n.startsWith("funkmelder-node-") && n.endsWith(".bin");
+  const nodes = (firmwareInfo && firmwareInfo.nodes) || [];
+  app.innerHTML = `<article class="panel">
+    <h2>Gateway</h2>
+    <p>Installiert: <strong>${esc(gw || "–")}</strong> · Neueste Version: <strong>${esc(latest || (releaseInfo && releaseInfo.error) || "wird geladen …")}</strong></p>
+    <p class="muted">${versionNewer(latest, gw) ? "Ein Gateway-Update ist verfügbar." : "Das Gateway ist auf dem bekannten Stand oder die Prüfung steht noch aus."}</p>
+    <div class="row">
+      <button class="primary" id="gw-gh" type="button">Gateway von GitHub aktualisieren</button>
+      <input id="gw-file" type="file" accept=".bin">
+      <button id="gw-local" type="button">Lokale -ota.bin laden</button>
+    </div>
+  </article>
+  <article class="panel">
+    <h2>Knoten-Abbild</h2>
+    <p class="muted">Das Gateway speichert die Knoten-Firmware und gibt sie nacheinander per WLAN-Zugangspunkt Funkmelder-OTA weiter. Passwort: funkmelder.</p>
+    <p>Zielversion: <strong>${esc((firmwareInfo && firmwareInfo.target_version) || latest || "–")}</strong> · Abbild ${firmwareInfo && firmwareInfo.image_ready ? "bereit" : "fehlt"}</p>
+    <div class="row">
+      <button class="primary" id="node-gh" type="button">Knoten-Abbild von GitHub holen</button>
+      <input id="node-file" type="file" accept=".bin">
+      <button id="node-local" type="button">Lokale Knoten-.bin laden</button>
+      <button id="all" type="button">Alle veralteten nacheinander aktualisieren</button>
+    </div>
+  </article>
+  <h3>Aktive Knoten</h3>
+  <div class="cards">${nodes.map(n => `<article class="card"><h2>${esc(n.name || n.mac)}</h2>
+    <div class="muted">${esc(n.mac)}</div>
+    <p>Installiert ${esc(n.fw || "unbekannt")} · Ziel ${esc((firmwareInfo && firmwareInfo.target_version) || latest || "–")}</p>
+    <p class="muted">${esc(statusLabel(n.status))}</p>
+    <button class="primary upd" data-mac="${esc(n.mac)}" type="button">Diesen Knoten aktualisieren</button>
+  </article>`).join("") || "<p class=muted>Noch keine übernommenen Knoten.</p>"}</div>`;
+  $("#gw-gh").onclick = async () => {
+    try {
+      if (!releaseInfo || !releaseInfo.assets) await loadRelease();
+      const url = assetUrl(gwAsset);
+      if (!url) throw new Error("Kein passendes Gateway-OTA-Abbild im Release");
+      const blob = await (await fetch(url)).blob();
+      await uploadBlob("/api/ota", blob, "gateway-ota.bin");
+      toast("Gateway übernimmt die Firmware");
+    } catch (e) { toast(e.message); }
+  };
+  $("#gw-local").onclick = async () => {
+    const file = $("#gw-file").files[0]; if (!file) return;
+    try { await uploadBlob("/api/ota", file, file.name); toast("Gateway übernimmt die Firmware"); }
+    catch (e) { toast(e.message); }
+  };
+  const storeNode = async (blob, name, version) => {
+    await uploadBlob("/api/firmware/node?version=" + encodeURIComponent(version || latest || "unknown"), blob, name);
+    toast("Knoten-Abbild gespeichert");
+    await loadFirmware();
+    paintFirmware();
+  };
+  $("#node-gh").onclick = async () => {
+    try {
+      if (!releaseInfo || !releaseInfo.assets) await loadRelease();
+      const url = assetUrl(nodeAsset);
+      if (!url) throw new Error("Kein Knoten-Abbild im Release");
+      const blob = await (await fetch(url)).blob();
+      await storeNode(blob, "funkmelder-node.bin", latest);
+    } catch (e) { toast(e.message); }
+  };
+  $("#node-local").onclick = async () => {
+    const file = $("#node-file").files[0]; if (!file) return;
+    try { await storeNode(file, file.name, latest || "unknown"); } catch (e) { toast(e.message); }
+  };
+  $("#all").onclick = async () => {
+    try { await api("/api/firmware/update", { all: "1" }); toast("Aktualisierung eingereiht"); await loadFirmware(); paintFirmware(); }
+    catch (e) { toast(e.message); }
+  };
+  app.querySelectorAll(".upd").forEach(b => b.onclick = async () => {
+    try { await api("/api/firmware/update", { mac: b.dataset.mac }); toast("Knoten eingereiht"); await loadFirmware(); paintFirmware(); }
+    catch (e) { toast(e.message); }
+  });
+}
 function paintSettings() {
   app.innerHTML = `<div class="cards">
     <article class="panel form"><h2>WLAN</h2>
@@ -364,8 +499,12 @@ function paintSettings() {
   };
 }
 async function refresh() {
-  try { snap = await (await fetch("/api/snapshot")).json(); if (route !== "node" || document.activeElement.tagName !== "INPUT") paint(); }
-  catch (e) { if (!snap) app.innerHTML = "<p>Keine Daten.</p>"; }
+  try {
+    snap = await (await fetch("/api/snapshot")).json();
+    if (route === "firmware") await loadFirmware();
+    const busy = document.activeElement && (document.activeElement.tagName === "INPUT" || document.activeElement.tagName === "SELECT");
+    if ((route !== "node" && route !== "firmware") || !busy) paint();
+  } catch (e) { if (!snap) app.innerHTML = "<p>Keine Daten.</p>"; }
 }
 function live() {
   const proto = location.protocol === "https:" ? "wss" : "ws";
@@ -373,11 +512,12 @@ function live() {
   if (!port) return;
   try {
     const ws = new WebSocket(`${proto}://${location.hostname}${port}/`);
-    ws.onmessage = (ev) => { try { snap = JSON.parse(ev.data); if (route !== "node" || document.activeElement.tagName !== "INPUT") paint(); } catch (e) {} };
+    ws.onmessage = (ev) => { try { snap = JSON.parse(ev.data); const busy = document.activeElement && document.activeElement.tagName === "INPUT"; if ((route !== "node" && route !== "firmware") || !busy) paint(); } catch (e) {} };
     ws.onclose = () => setTimeout(live, 2000);
   } catch (e) {}
 }
-if (window.__PREVIEW) { snap = window.__PREVIEW; paint(); }
+if (window.__PREVIEW) { snap = window.__PREVIEW; firmwareInfo = window.__PREVIEW.firmwareStatus || { nodes: (snap.nodes || []).map(n => ({ mac: n.mac, name: n.name, fw: n.fw, status: "update-available" })), gateway_version: snap.firmware, board: snap.board || "esp32dev", target_version: "v0.1.3", image_ready: true }; paint(); }
+loadRelease();
 refresh();
 setInterval(refresh, 2000);
 live();

@@ -117,11 +117,12 @@ bool encodeInfo(const MacAddress& node, uint8_t wifi_channel, const char* text,
 namespace {
 
 bool secretBytes(const char* secret, const uint8_t** key, std::size_t* length) {
-  if (secret == nullptr || secret[0] == '\0') {
+  const char* used = commandSecret(secret);
+  if (used == nullptr || used[0] == '\0') {
     return false;
   }
-  *key = reinterpret_cast<const uint8_t*>(secret);
-  *length = std::strlen(secret);
+  *key = reinterpret_cast<const uint8_t*>(used);
+  *length = std::strlen(used);
   return true;
 }
 
@@ -182,6 +183,24 @@ bool decodeAuthCommand(const uint8_t* data, std::size_t length, const char* secr
   out.argument = data[13];
   out.nonce = readLe32(data + 14);
   return true;
+}
+
+const char* commandSecret(const char* secret) {
+  if (secret == nullptr || secret[0] == '\0') {
+    return kDefaultCommandSecret;
+  }
+  return secret;
+}
+
+bool decodeAuthCommandForNode(const uint8_t* data, std::size_t length, const char* secret,
+                              AuthCommand& out) {
+  if (decodeAuthCommand(data, length, secret, out)) {
+    return true;
+  }
+  if (secret != nullptr && secret[0] != '\0') {
+    return false;
+  }
+  return decodeAuthCommand(data, length, kDefaultCommandSecret, out);
 }
 
 }  // namespace funkmelder

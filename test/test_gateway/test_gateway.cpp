@@ -21,6 +21,8 @@ public:
   bool send(const funkmelder::MacAddress& dest, const uint8_t* data, std::size_t length) override {
     dest_ = dest;
     sent_.assign(data, data + length);
+    history_.push_back(sent_);
+    dests_.push_back(dest);
     return true;
   }
   bool receive(uint8_t* buffer, std::size_t capacity, std::size_t* out_length,
@@ -44,6 +46,8 @@ public:
   funkmelder::MacAddress from_{};
   funkmelder::MacAddress dest_{};
   int8_t rssi_ = -55;
+  std::vector<std::vector<uint8_t>> history_;
+  std::vector<funkmelder::MacAddress> dests_;
 };
 
 class FakeUdp : public funkmelder::IDatagramPort {
@@ -137,8 +141,14 @@ void test_radio_occupancy_reaches_subscribed_client() {
   funkmelder::MacAddress node = frame.node_id;
   TEST_ASSERT_TRUE(app.requestConfigMode(node));
   funkmelder::AuthCommand command;
-  TEST_ASSERT_TRUE(
-      funkmelder::decodeAuthCommand(radio.sent_.data(), radio.sent_.size(), "anlage", command));
+  bool decoded = false;
+  for (const std::vector<uint8_t>& packet : radio.history_) {
+    if (funkmelder::decodeAuthCommand(packet.data(), packet.size(), "anlage", command)) {
+      decoded = true;
+      break;
+    }
+  }
+  TEST_ASSERT_TRUE(decoded);
   TEST_ASSERT_EQUAL_UINT8(funkmelder::kCommandEnterConfig, command.command);
   TEST_ASSERT_TRUE(command.target == node);
 }
@@ -184,11 +194,71 @@ void test_manual_mapping_moves_bits() {
   TEST_ASSERT_EQUAL_UINT16(81, app.registry().find(mac)->base_address);
 }
 
+void test_probe_gets_unicast_beacon_and_adopt_keeps_candidate() {
+  FakeClock clock;
+  FakeRadio radio;
+  FakeUdp udp;
+  funkmelder::GatewayConfig cfg = funkmelder::defaultGatewayConfig();
+  std::snprintf(cfg.secret, sizeof(cfg.secret), "anlage");
+  funkmelder::GatewayApplication app(cfg, clock, radio, udp, nullptr);
+  funkmelder::MacAddress self{};
+  self.bytes[5] = 0x11;
+  app.setIdentity(self);
+  app.setSharedSecret(cfg.secret);
+  app.observeChannel(6, clock.now_);
+  app.startLearnWindow(clock.now_);
+
+  funkmelder::MacAddress node{};
+  node.bytes[0] = 0x84;
+  node.bytes[5] = 0x51;
+  funkmelder::DecodedFrame probe;
+  probe.type = funkmelder::PacketType::Probe;
+  probe.node_id = node;
+  probe.wifi_channel = 6;
+  probe.sequence = 1;
+  uint8_t raw[funkmelder::kFrameSize];
+  TEST_ASSERT_TRUE(funkmelder::encodeFrame(probe, raw));
+  radio.inbox_.assign(raw, raw + sizeof(raw));
+  radio.from_ = node;
+  radio.rssi_ = -67;
+  app.poll();
+
+  bool saw_unicast = false;
+  funkmelder::DecodedFrame beacon;
+  for (std::size_t i = 0; i < radio.history_.size(); ++i) {
+    if (!(radio.dests_[i] == node)) {
+      continue;
+    }
+    TEST_ASSERT_TRUE(
+        funkmelder::decodeFrame(radio.history_[i].data(), radio.history_[i].size(), beacon));
+    TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(funkmelder::PacketType::Beacon),
+                            static_cast<uint8_t>(beacon.type));
+    TEST_ASSERT_TRUE(beacon.node_id == self);
+    TEST_ASSERT_EQUAL_UINT8(6, beacon.wifi_channel);
+    saw_unicast = true;
+  }
+  TEST_ASSERT_TRUE(saw_unicast);
+
+  funkmelder::GatewayApplication::Candidate seen[4];
+  TEST_ASSERT_EQUAL_UINT(1, app.candidates(seen, 4));
+  TEST_ASSERT_EQUAL_INT8(-67, seen[0].rssi);
+
+  TEST_ASSERT_TRUE(app.adopt(node));
+  const funkmelder::NodeRecord* stored = app.registry().find(node);
+  TEST_ASSERT_NOT_NULL(stored);
+  TEST_ASSERT_EQUAL_INT8(-67, stored->last_rssi);
+  TEST_ASSERT_EQUAL_UINT8(6, stored->last_wifi_channel);
+  TEST_ASSERT_TRUE(stored->last_seen_ms != 0);
+  TEST_ASSERT_TRUE(stored->learned_ms != 0);
+  TEST_ASSERT_EQUAL_UINT(0, app.candidates(seen, 4));
+}
+
 int runTests() {
   UNITY_BEGIN();
   RUN_TEST(test_radio_occupancy_reaches_subscribed_client);
   RUN_TEST(test_registry_roundtrip_uses_store);
   RUN_TEST(test_manual_mapping_moves_bits);
+  RUN_TEST(test_probe_gets_unicast_beacon_and_adopt_keeps_candidate);
   return UNITY_END();
 }
 

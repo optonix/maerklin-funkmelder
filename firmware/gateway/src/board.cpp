@@ -17,6 +17,7 @@ void lockEspNowChannel(uint8_t channel) {
 bool startEthernet(uint8_t& espnow_channel, const GatewayConfig& config) {
   WiFi.persistent(false);
   WiFi.mode(WIFI_STA);
+  WiFi.setSleep(false);
   WiFi.disconnect(true, true);
 
   // WT32-ETH01: LAN8720, PHY address 1, power GPIO16, MDC GPIO23, MDIO GPIO18,

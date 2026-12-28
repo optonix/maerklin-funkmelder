@@ -13,6 +13,7 @@ SNAPSHOT = {
     "learn": True,
     "learn_remaining_ms": 482000,
     "firmware": "dev",
+    "board": "esp32dev",
     "ip": "192.168.1.50",
     "ssid": "Anlage",
     "z21_port": 21105,
@@ -37,9 +38,30 @@ SNAPSHOT = {
     ],
 }
 
+FIRMWARE = {
+    "gateway_version": "dev",
+    "board": "esp32dev",
+    "target_version": "v0.1.3",
+    "image_ready": True,
+    "busy": False,
+    "nodes": [
+        {"mac": "AA:BB:CC:DD:EE:01", "name": "Ostausfahrt", "fw": "dev", "status": "update-available"},
+        {"mac": "AA:BB:CC:DD:EE:02", "name": "Schatten 3", "fw": "v0.1.3", "status": "up-to-date"},
+        {"mac": "AA:BB:CC:DD:EE:03", "name": "Weiche 12", "fw": "v0.1.2", "status": "queued"},
+        {"mac": "AA:BB:CC:DD:EE:04", "name": "Abstellgleis", "fw": "", "status": "unknown"},
+    ],
+}
+
 
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
+        if self.path.startswith("/api/firmware"):
+            body = json.dumps(FIRMWARE).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if self.path.startswith("/api/snapshot") or self.path.startswith("/api/nodes"):
             body = json.dumps(SNAPSHOT).encode()
             self.send_response(200)
@@ -54,9 +76,11 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
             return
+        preview = dict(SNAPSHOT)
+        preview["firmwareStatus"] = FIRMWARE
         injected = PAGE.replace(
             b"<script>",
-            b"<script>window.__PREVIEW = " + json.dumps(SNAPSHOT).encode() + b";</script><script>",
+            b"<script>window.__PREVIEW = " + json.dumps(preview).encode() + b";</script><script>",
             1,
         )
         self.send_response(200)

@@ -18,6 +18,9 @@ und am Rechner ist es dieselbe Seite.
   freie Adresse. Frisch übernommene Knoten bleiben zehn Minuten markiert.
 - Adressen: alle 160 R-BUS-Nummern. Eine Farbe je Knoten, ein Rand wenn der
   Eingang gerade belegt ist. Dieselbe Nummer gehört in iTrain oder Rocrail.
+- Firmware: installierte Gateway-Version, neueste GitHub-Release, Gateway-Update
+  per Download oder lokaler `-ota.bin`. Knoten-Abbild einmal auf das Gateway
+  legen, dann einen Melder oder alle veralteten nacheinander aktualisieren.
 - Einstellungen: WLAN, Schlüssel, Admin-Kennwort, Z21-IP und Clients,
   Gateway-Update mit Balken, JSON-Sicherung, Neustart.
 

@@ -123,8 +123,16 @@ public:
     if (lock_channel_) {
       esp_wifi_set_promiscuous(true);
       esp_wifi_set_channel(channel_, WIFI_SECOND_CHAN_NONE);
-      esp_wifi_set_promiscuous(false);
     }
+    // Arduino-ESP32 2.x ESP-NOW recv callbacks carry no RSSI. Promiscuous MGMT
+    // frames include rx_ctrl.rssi for the same ESP-NOW action packets.
+    wifi_promiscuous_filter_t filter{};
+    filter.filter_mask = WIFI_PROMIS_FILTER_MASK_MGMT;
+    esp_wifi_set_promiscuous_filter(&filter);
+    esp_wifi_set_promiscuous_rx_cb(&GatewayRadio::onPromiscuous);
+    esp_wifi_set_promiscuous(true);
+    esp_wifi_set_ps(WIFI_PS_NONE);
+    WiFi.setSleep(false);
     esp_now_register_recv_cb(&GatewayRadio::onReceive);
     instance_ = this;
     ready_ = true;
@@ -147,6 +155,7 @@ public:
     esp_now_peer_info_t peer{};
     std::memcpy(peer.peer_addr, dest.bytes, 6);
     peer.channel = lock_channel_ ? channel_ : 0;
+    peer.ifidx = WIFI_IF_STA;
     peer.encrypt = false;
     if (esp_now_is_peer_exist(dest.bytes)) {
       esp_now_del_peer(dest.bytes);
@@ -181,6 +190,35 @@ public:
   uint8_t channel() const { return channel_; }
 
 private:
+  static void onPromiscuous(void* buf, wifi_promiscuous_pkt_type_t type) {
+    if (instance_ == nullptr || buf == nullptr || type == WIFI_PKT_MISC) {
+      return;
+    }
+    const auto* packet = static_cast<const wifi_promiscuous_pkt_t*>(buf);
+    if (packet->rx_ctrl.sig_len < 16) {
+      return;
+    }
+    // 802.11 header: addr2 (transmitter) starts at byte 10.
+    const uint8_t* source = packet->payload + 10;
+    portENTER_CRITICAL(&instance_->mux_);
+    std::memcpy(instance_->rssi_mac_[instance_->rssi_slot_], source, 6);
+    instance_->rssi_dbm_[instance_->rssi_slot_] = packet->rx_ctrl.rssi;
+    instance_->rssi_slot_ = static_cast<uint8_t>((instance_->rssi_slot_ + 1) % kRssiSlots);
+    portEXIT_CRITICAL(&instance_->mux_);
+  }
+
+  int8_t lookupRssi(const uint8_t* mac) const {
+    if (mac == nullptr) {
+      return 0;
+    }
+    for (uint8_t i = 0; i < kRssiSlots; ++i) {
+      if (std::memcmp(rssi_mac_[i], mac, 6) == 0) {
+        return rssi_dbm_[i];
+      }
+    }
+    return rssi_dbm_[static_cast<uint8_t>((rssi_slot_ + kRssiSlots - 1) % kRssiSlots)];
+  }
+
   static void onReceive(const uint8_t* mac, const uint8_t* data, int len) {
     if (instance_ == nullptr || mac == nullptr || data == nullptr || len <= 0 ||
         static_cast<std::size_t>(len) > kAirCapacity) {
@@ -190,11 +228,12 @@ private:
     std::memcpy(instance_->pending_mac_, mac, 6);
     std::memcpy(instance_->rx_frame_, data, static_cast<std::size_t>(len));
     instance_->pending_len_ = static_cast<uint8_t>(len);
-    instance_->pending_rssi_ = 0;
+    instance_->pending_rssi_ = instance_->lookupRssi(mac);
     instance_->pending_ = true;
     portEXIT_CRITICAL(&instance_->mux_);
   }
 
+  static constexpr uint8_t kRssiSlots = 8;
   static GatewayRadio* instance_;
   portMUX_TYPE mux_ = portMUX_INITIALIZER_UNLOCKED;
   uint8_t channel_ = kDefaultWifiChannel;
@@ -205,6 +244,9 @@ private:
   int8_t pending_rssi_ = 0;
   uint8_t rx_frame_[kAirCapacity]{};
   uint8_t pending_mac_[6]{};
+  uint8_t rssi_mac_[kRssiSlots][6]{};
+  int8_t rssi_dbm_[kRssiSlots]{};
+  uint8_t rssi_slot_ = 0;
 };
 
 // Brings up LAN8720 on the WT32-ETH01. Returns false when the link stays down.

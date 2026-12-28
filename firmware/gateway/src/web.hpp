@@ -3,18 +3,19 @@
 #include "funkmelder/admin_gate.hpp"
 #include "funkmelder/gateway_application.hpp"
 
+#include <FS.h>
 #include <WebServer.h>
 #include <WebSocketsServer.h>
 
 namespace funkmelder {
 
 class StatusSite {
- public:
+public:
   StatusSite(GatewayApplication& app, uint8_t espnow_channel);
   void begin();
   void handle();
 
- private:
+private:
   bool guard();
   std::size_t fillSnapshot(char* out, std::size_t cap);
   void sendJson(int code, const char* body);
@@ -38,6 +39,12 @@ class StatusSite {
   void handleReboot();
   void handleOta();
   void handleOtaUpload();
+  void handleFirmware();
+  void handleNodeImageUpload();
+  void handleNodeImageDone();
+  void handleFirmwareUpdate();
+  void handleNodeImageDownload();
+  void syncOtaAccessPoint();
 
   GatewayApplication& app_;
   uint8_t espnow_channel_;
@@ -45,6 +52,9 @@ class StatusSite {
   WebServer server_{80};
   WebSocketsServer ws_{81};
   uint32_t last_push_ms_ = 0;
+  File node_image_;
+  bool node_image_ok_ = false;
+  bool ota_ap_up_ = false;
 };
 
 }  // namespace funkmelder

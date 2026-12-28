@@ -11,7 +11,7 @@ constexpr int kContactGpios[kMaxChannels] = {4, 14, 12, 13};
 constexpr int kConfigGpio = 0;
 constexpr uint32_t kRemoteConfigWindowMs = 300000;
 
-enum class NodeStep { Sampling, Listening, Config };
+enum class NodeStep { Sampling, Listening, Config, Ota };
 
 // One cooperative step. The firmware calls poll() from loop(). Listening means
 // the radio is on and the caller should wait a few milliseconds, not light-sleep.
@@ -23,6 +23,8 @@ public:
 
   NodeStep poll();
   bool configRequested() const { return config_requested_; }
+  bool otaRequested() const { return ota_requested_; }
+  void clearOtaRequest() { ota_requested_ = false; }
   // 0 keeps the portal up until the user saves (GPIO0 or first boot). A remote
   // command uses a limited window and then returns to normal operation.
   uint32_t configTimeoutMs() const { return remote_config_ ? kRemoteConfigWindowMs : 0; }
@@ -45,6 +47,7 @@ private:
   NodeController controller_;
   ChannelAgent channel_;
   bool config_requested_ = false;
+  bool ota_requested_ = false;
   bool remote_config_ = false;
   bool channel_dirty_ = false;
   bool identity_dirty_ = false;

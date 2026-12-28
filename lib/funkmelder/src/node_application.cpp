@@ -44,11 +44,16 @@ bool NodeApplication::takePersist(NodeConfig& out) {
 
 void NodeApplication::handleAir(const uint8_t* data, std::size_t length, uint32_t now_ms) {
   AuthCommand command;
-  if (decodeAuthCommand(data, length, config_.secret, command) && command.target == self_) {
+  if (decodeAuthCommandForNode(data, length, config_.secret, command) && command.target == self_) {
     if (command.command == kCommandEnterConfig) {
       channel_.noteAck(command.sequence, channel_.channel(), now_ms);
       remote_config_ = true;
       config_requested_ = true;
+      return;
+    }
+    if (command.command == kCommandUpdateFirmware) {
+      channel_.noteAck(command.sequence, channel_.channel(), now_ms);
+      ota_requested_ = true;
       return;
     }
     if (command.command == kCommandSetChannels && validInputCount(command.argument) &&
@@ -80,6 +85,11 @@ void NodeApplication::handleAir(const uint8_t* data, std::size_t length, uint32_
 }
 
 NodeStep NodeApplication::poll() {
+  if (ota_requested_) {
+    radio_.stop();
+    listening_ = false;
+    return NodeStep::Ota;
+  }
   if (config_requested_) {
     return NodeStep::Config;
   }
@@ -91,17 +101,26 @@ NodeStep NodeApplication::poll() {
     MacAddress from{};
     int8_t rssi = 0;
     while (radio_.receive(buffer, sizeof(buffer), &length, &from, &rssi)) {
-      handleAir(buffer, length, now);
+      handleAir(buffer, length, clock_.millis());
+      if (ota_requested_) {
+        radio_.stop();
+        listening_ = false;
+        return NodeStep::Ota;
+      }
       if (config_requested_) {
         radio_.stop();
         listening_ = false;
         return NodeStep::Config;
       }
     }
-    if (static_cast<uint32_t>(now - listen_started_ms_) < listen_for_ms_) {
+    if (static_cast<uint32_t>(clock_.millis() - listen_started_ms_) < listen_for_ms_) {
       return NodeStep::Listening;
     }
-    radio_.stop();
+    // Keep the radio up across a channel scan so the next probe does not pay
+    // another STA bring-up. After a lock the node still stops before sleep.
+    if (channel_.mode() != ChannelMode::ScanListen && channel_.mode() != ChannelMode::ScanSend) {
+      radio_.stop();
+    }
     listening_ = false;
   }
 
@@ -128,12 +147,13 @@ NodeStep NodeApplication::poll() {
       radio_.send(broadcastAddress(), bytes, kFrameSize);
     }
     listening_ = true;
-    listen_started_ms_ = now;
-    listen_for_ms_ = step.wait_ms == 0 ? 40 : step.wait_ms;
+    listen_started_ms_ = clock_.millis();
+    listen_for_ms_ = step.wait_ms == 0 ? 250 : step.wait_ms;
     return NodeStep::Listening;
   }
 
   if (step.mode == ChannelMode::ScanBackoff) {
+    radio_.stop();
     const uint32_t pause =
         step.wait_ms > config_.sample_period_ms ? config_.sample_period_ms : step.wait_ms;
     if (pause >= kMinSleepMs) {
@@ -172,12 +192,13 @@ NodeStep NodeApplication::poll() {
       channel_.noteDataSent(sent_frame.sequence, now);
     }
     listening_ = true;
-    listen_started_ms_ = now;
-    listen_for_ms_ = decision.rx_window_ms > 40 ? decision.rx_window_ms : 40;
+    listen_started_ms_ = clock_.millis();
+    listen_for_ms_ = decision.rx_window_ms > 120 ? decision.rx_window_ms : 120;
     return NodeStep::Listening;
   }
 
   if (decision.sleep_ms > 0) {
+    radio_.stop();
     int gpio = -1;
     if (decision.wakeup_channel >= 0 && decision.wakeup_channel < static_cast<int>(kMaxChannels)) {
       gpio = gpios_[decision.wakeup_channel];
