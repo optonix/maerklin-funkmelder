@@ -26,6 +26,17 @@ funkmelder::ChannelStep missUntilScan(funkmelder::ChannelAgent& agent) {
   return step;
 }
 
+void test_send_failures_trigger_scan_like_missed_acks() {
+  funkmelder::ChannelAgent agent(6, fastPolicy());
+  agent.noteSendFailed(0);
+  agent.noteSendFailed(50);
+  agent.noteSendFailed(100);
+  TEST_ASSERT_EQUAL_UINT8(3, agent.misses());
+  const funkmelder::ChannelStep probe = agent.poll(100);
+  TEST_ASSERT_TRUE(probe.send_probe);
+  TEST_ASSERT_EQUAL_UINT8(6, probe.channel);
+}
+
 void test_three_missed_acks_start_scan_at_last_channel() {
   funkmelder::ChannelAgent agent(6, fastPolicy());
   const funkmelder::ChannelStep probe = missUntilScan(agent);
@@ -101,6 +112,7 @@ void test_learn_window_and_beacon_acceptance() {
 
 int runTests() {
   UNITY_BEGIN();
+  RUN_TEST(test_send_failures_trigger_scan_like_missed_acks);
   RUN_TEST(test_three_missed_acks_start_scan_at_last_channel);
   RUN_TEST(test_beacon_locks_scan_and_persists_new_channel);
   RUN_TEST(test_scan_order_then_backoff_grows);

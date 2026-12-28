@@ -182,6 +182,7 @@ NodeStep NodeApplication::poll() {
     }
     const bool sent = radio_.send(config_.gateway, decision.frame, kFrameSize);
     if (!sent) {
+      channel_.noteSendFailed(now);
       controller_.forceSend();
       radio_.stop();
       power_.lightSleep(config_.sample_period_ms, -1, false);

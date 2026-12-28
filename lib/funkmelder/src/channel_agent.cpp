@@ -82,6 +82,22 @@ void ChannelAgent::noteDataSent(uint16_t sequence, uint32_t now_ms) {
   wait_since_ms_ = now_ms;
 }
 
+void ChannelAgent::noteSendFailed(uint32_t now_ms) {
+  (void)now_ms;
+  if (mode_ != ChannelMode::Locked && mode_ != ChannelMode::WaitAck) {
+    return;
+  }
+  have_pending_ = false;
+  if (misses_ < 255) {
+    ++misses_;
+  }
+  if (misses_ >= policy_.ack_miss_limit) {
+    beginScan();
+  } else {
+    mode_ = ChannelMode::Locked;
+  }
+}
+
 bool ChannelAgent::noteAck(uint16_t sequence, uint8_t channel, uint32_t now_ms) {
   (void)now_ms;
   if (!validChannel(channel) || !have_pending_ || sequence != pending_sequence_) {
