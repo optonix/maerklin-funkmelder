@@ -2,6 +2,7 @@
 
 #include "funkmelder/sha256.hpp"
 #include "funkmelder/config.hpp"
+#include "funkmelder/protocol.hpp"
 #include "funkmelder/status_api.hpp"
 
 #include <cstdio>
@@ -33,6 +34,50 @@ void GatewayApplication::loadRegistry() {
   if (registry_.deserialize(registry_blob_, length)) {
     registry_.restoreFeedback(feedback_);
   }
+}
+
+void GatewayApplication::logText(LogSource src, const MacAddress* mac, LogCategory cat,
+                                 LogLevel lvl, const char* message) {
+  if (log_ == nullptr) {
+    return;
+  }
+  log_->tick(clock_.millis());
+  log_->add(clock_.millis(), src, mac, cat, lvl, message);
+}
+
+void GatewayApplication::logFrame(const DecodedFrame& frame, int8_t rssi, bool outbound,
+                                  bool send_ok) {
+  char text[64];
+  std::snprintf(text, sizeof(text), "%s %s ch=%u seq=%u rssi=%d%s",
+                outbound ? "TX" : "RX", packetTypeName(frame.type), frame.wifi_channel,
+                frame.sequence, static_cast<int>(rssi), outbound ? (send_ok ? " ok" : " fail") : "");
+  logText(outbound ? LogSource::Gateway : LogSource::Node, &frame.node_id, LogCategory::EspNow,
+          LogLevel::Debug, text);
+}
+
+void GatewayApplication::noteEspNowTxResult(const MacAddress& dest, bool ok, uint32_t now_ms) {
+  if (log_ == nullptr) {
+    return;
+  }
+  (void)now_ms;
+  char text[48];
+  char mac_text[20];
+  formatMac(dest, mac_text, sizeof(mac_text));
+  std::snprintf(text, sizeof(text), "esp_now_send %s %s", mac_text, ok ? "OK" : "FAIL");
+  logText(LogSource::Gateway, nullptr, LogCategory::EspNow, ok ? LogLevel::Debug : LogLevel::Warn,
+          text);
+}
+
+void GatewayApplication::noteRxOverflow(uint32_t overflow_total, uint32_t now_ms) {
+  if (log_ == nullptr || overflow_total <= last_rx_overflow_logged_) {
+    return;
+  }
+  last_rx_overflow_logged_ = overflow_total;
+  char text[48];
+  std::snprintf(text, sizeof(text), "ESP-NOW RX queue voll (%lu verworfen)",
+                static_cast<unsigned long>(overflow_total));
+  logText(LogSource::Gateway, nullptr, LogCategory::EspNow, LogLevel::Warn, text);
+  (void)now_ms;
 }
 
 void GatewayApplication::persist() {
@@ -84,18 +129,26 @@ void GatewayApplication::poll() {
     }
     DecodedFrame frame;
     if (!decodeFrame(buffer, length, frame)) {
+      logText(LogSource::Node, from.isZero() ? nullptr : &from, LogCategory::EspNow,
+              LogLevel::Debug, "Frame entfernt");
       continue;
     }
+    logFrame(frame, rssi, false, true);
     if (frame.type == PacketType::Info) {
       NodeRecord* known = registry_.findMutable(frame.node_id);
       if (known != nullptr && frame.info_text[0] != '\0') {
         std::snprintf(known->fw_version, sizeof(known->fw_version), "%s", frame.info_text);
         firmware_.noteNodeVersion(frame.node_id, known->fw_version, clock_.millis());
+        logText(LogSource::Node, &frame.node_id, LogCategory::Firmware, LogLevel::Info,
+                frame.info_text);
       }
       continue;
     }
     if (frame.type == PacketType::Probe) {
       const bool known = registry_.find(frame.node_id) != nullptr;
+      if (!known) {
+        logText(LogSource::Node, &frame.node_id, LogCategory::Learn, LogLevel::Info, "Probe");
+      }
       if (!known && learn_.enabled(clock_.millis())) {
         rememberCandidate(frame.node_id, rssi, beacons_.channel(), clock_.millis());
       }
@@ -121,6 +174,13 @@ void GatewayApplication::poll() {
       replyToNode(frame.node_id, frame.sequence, clock_.millis());
     }
     const ApplyResult result = registry_.apply(frame, rssi, clock_.millis(), feedback_);
+    if (frame.type == PacketType::Occupancy && result.accepted) {
+      char text[40];
+      std::snprintf(text, sizeof(text), "Belegung 0x%02x", frame.occupied_mask);
+      logText(LogSource::Node, &frame.node_id, LogCategory::Occupancy, LogLevel::Info, text);
+    } else if (frame.type == PacketType::Heartbeat && result.accepted) {
+      logText(LogSource::Node, &frame.node_id, LogCategory::Occupancy, LogLevel::Info, "Heartbeat");
+    }
     publish(result.changed_groups);
   }
 
@@ -132,6 +192,7 @@ void GatewayApplication::poll() {
     std::memset(broadcast.bytes, 0xFF, 6);
     if (encodeFrame(beacon, bytes) && radio_.send(broadcast, bytes, kFrameSize)) {
       beacons_.noteSent(clock_.millis());
+      logFrame(beacon, 0, true, true);
     }
   }
 
@@ -308,7 +369,11 @@ bool GatewayApplication::replyToNode(const MacAddress& node, uint16_t sequence, 
   if (!encodeFrame(ack, bytes)) {
     return false;
   }
-  return radio_.send(node, bytes, kFrameSize);
+  const bool sent = radio_.send(node, bytes, kFrameSize);
+  if (sent) {
+    logFrame(ack, 0, true, true);
+  }
+  return sent;
 }
 
 bool GatewayApplication::requestNodeUpdate(const MacAddress& mac) {
@@ -443,6 +508,7 @@ bool GatewayApplication::adopt(const MacAddress& mac) {
     }
   }
   persist();
+  logText(LogSource::Gateway, &mac, LogCategory::Learn, LogLevel::Info, "Knoten übernommen");
   return true;
 }
 

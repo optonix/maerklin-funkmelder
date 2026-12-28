@@ -91,9 +91,18 @@ dialog::backdrop { background: rgba(0,0,0,.45); }
 .bar { height: 8px; background: var(--bg2); border-radius: 99px; overflow: hidden; }
 .bar > div { height: 100%; width: 0; background: var(--accent); }
 .toast { position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%); background: var(--ink); color: var(--bg); padding: 10px 14px; border-radius: 12px; display: none; }
+.log-table { width: 100%; border-collapse: collapse; font-size: 13px; margin-top: 10px; }
+.log-table th, .log-table td { border-bottom: 1px solid var(--line); padding: 6px 8px; text-align: left; vertical-align: top; }
+.log-table tr:hover td { background: var(--bg2); }
+.badge { font-size: 11px; border-radius: 6px; padding: 1px 6px; background: var(--bg2); white-space: nowrap; }
+.badge.level-error { color: var(--bad); }
+.badge.level-warn { color: var(--warn); }
+.badge.level-debug { color: var(--muted); }
+.log-scroll { max-height: min(70vh, 640px); overflow: auto; border: 1px solid var(--line); border-radius: 12px; }
 @media (max-width: 720px) {
   .map { grid-template-columns: repeat(8, 1fr); }
   header { padding: 10px 12px; }
+  .log-table { font-size: 12px; }
 }
 </style>
 </head>
@@ -105,6 +114,7 @@ dialog::backdrop { background: rgba(0,0,0,.45); }
     <button data-go="learn">Lernen</button>
     <button data-go="map">Adressen</button>
     <button data-go="firmware">Firmware</button>
+    <button data-go="log">Log</button>
     <button data-go="settings">Einstellungen</button>
   </nav>
   <div class="spacer"></div>
@@ -126,6 +136,12 @@ let token = sessionStorage.getItem("fm-token") || "";
 let route = "dash";
 let query = "";
 let selected = "";
+let logData = null;
+let logSince = 0;
+let logRefresh = true;
+let logFilter = "all";
+let logQuery = "";
+let logTimer = null;
 const colors = ["#0c6b52","#1d4e89","#9a5b12","#7a3e6d","#2f6f4e","#8a3d32","#3d5a80","#6b4f2a"];
 
 function theme(next) {
@@ -136,12 +152,13 @@ function theme(next) {
 }
 theme();
 $("#theme").onclick = () => theme(document.documentElement.dataset.theme === "dark" ? "light" : "dark");
-const hashes = { dash: "#/", learn: "#/lernen", map: "#/adressen", firmware: "#/firmware", settings: "#/einstellungen" };
-const fromHash = { "": "dash", "#/": "dash", "#/lernen": "learn", "#/adressen": "map", "#/firmware": "firmware", "#/einstellungen": "settings" };
+const hashes = { dash: "#/", learn: "#/lernen", map: "#/adressen", firmware: "#/firmware", log: "#/log", settings: "#/einstellungen" };
+const fromHash = { "": "dash", "#/": "dash", "#/lernen": "learn", "#/adressen": "map", "#/firmware": "firmware", "#/log": "log", "#/einstellungen": "settings" };
+const logModeLabels = { off: "Aus", compact: "Kompakt", verbose: "Ausführlich" };
 let releaseInfo = null;
 let firmwareInfo = null;
 document.querySelectorAll("nav button").forEach(b => b.onclick = () => { location.hash = hashes[b.dataset.go]; });
-window.addEventListener("hashchange", () => { route = fromHash[location.hash] || "dash"; selected = ""; paint(); });
+window.addEventListener("hashchange", () => { route = fromHash[location.hash] || "dash"; selected = ""; setupLogTimer(); paint(); });
 route = fromHash[location.hash] || "dash";
 
 function toast(text) {
@@ -225,8 +242,119 @@ function paint() {
   else if (route === "learn") paintLearn();
   else if (route === "map") paintMap();
   else if (route === "firmware") paintFirmware();
+  else if (route === "log") paintLog();
   else if (route === "node") paintNode();
   else paintSettings();
+}
+function formatUptime(ms) {
+  if (ms < 60000) return (ms / 1000).toFixed(1) + " s";
+  const m = Math.floor(ms / 60000);
+  const s = Math.floor((ms % 60000) / 1000);
+  return m + " min " + s + " s";
+}
+function logSourceLabel(row) {
+  if (row.source !== "node") return "Gateway";
+  const hit = (snap && snap.nodes || []).find(n => n.mac === row.mac);
+  return hit ? (hit.name || row.mac) : (row.mac || "Melder");
+}
+function logCategoryLabel(cat) {
+  return ({ system: "System", espnow: "ESP-NOW", occupancy: "Belegung", learn: "Lernen", firmware: "Firmware" })[cat] || cat;
+}
+function logLevelLabel(level) {
+  return ({ error: "Fehler", warn: "Warnung", info: "Info", debug: "Debug" })[level] || level;
+}
+async function refreshLog(full) {
+  try {
+    const params = new URLSearchParams();
+    if (!full && logSince) params.set("since", String(logSince));
+    if (logFilter === "gateway") params.set("source", "gateway");
+    if (logFilter === "melder") params.set("source", "melder");
+    if (logQuery) params.set("q", logQuery);
+    const data = await api("/api/logs?" + params.toString());
+    if (!logData || full || !logSince) {
+      logData = data;
+    } else {
+      logData.config = data.config;
+      logData.entries = (logData.entries || []).concat(data.entries || []);
+    }
+    if (data.config && data.config.latest_seq) logSince = data.config.latest_seq;
+    if (route === "log") paintLog(false);
+  } catch (e) { if (route === "log") toast(e.message); }
+}
+function paintLog(render = true) {
+  if (render) {
+    const cfg = logData && logData.config ? logData.config : { mode: "compact", melder_debug: false, melder_debug_remaining_ms: 0 };
+    const melderLeft = cfg.melder_debug_remaining_ms ? formatUptime(cfg.melder_debug_remaining_ms) : "aus";
+    app.innerHTML = `<article class="panel form">
+      <h2>Gateway- & Melder-Log</h2>
+      <p class="muted">Kompakt protokolliert Fehler und wichtige Zustandswechsel. Ausführlich zeigt jedes ESP-NOW-Paket. Melder-Debug schaltet nach 15 Minuten automatisch ab.</p>
+      <div class="row">
+        <label>Modus<select id="log-mode">
+          ${["off","compact","verbose"].map(m => `<option value="${m}"${cfg.mode===m?" selected":""}>${logModeLabels[m]}</option>`).join("")}
+        </select></label>
+        <label><span>Melder-Debug (${melderLeft})</span>
+          <select id="log-melder"><option value="0"${!cfg.melder_debug?" selected":""}>Aus</option><option value="1"${cfg.melder_debug?" selected":""}>An (15 min)</option></select>
+        </label>
+        <label>Aktualisierung<select id="log-live"><option value="1"${logRefresh?" selected":""}>Auto</option><option value="0"${!logRefresh?" selected":""}>Pause</option></select></label>
+      </div>
+      <div class="row">
+        <label>Filter<select id="log-filter">
+          <option value="all"${logFilter==="all"?" selected":""}>Alle</option>
+          <option value="gateway"${logFilter==="gateway"?" selected":""}>Gateway</option>
+          <option value="melder"${logFilter==="melder"?" selected":""}>Melder</option>
+        </select></label>
+        <label style="flex:1">Suche<input id="log-q" placeholder="MAC oder Name" value="${esc(logQuery)}"></label>
+      </div>
+      <div class="row">
+        <button class="primary" id="log-apply" type="button">Übernehmen</button>
+        <button id="log-clear" type="button">Leeren</button>
+        <button id="log-copy" type="button">Kopieren</button>
+        <button class="ghost" id="log-reload" type="button">Neu laden</button>
+      </div>
+      <div class="log-scroll"><table class="log-table"><thead><tr><th>Zeit</th><th>Quelle</th><th>Kategorie</th><th>Stufe</th><th>Meldung</th></tr></thead><tbody id="log-body"></tbody></table></div>
+    </article>`;
+    $("#log-apply").onclick = async () => {
+      try {
+        const mode = $("#log-mode").value;
+        const melder = $("#log-melder").value === "1" ? "1" : "0";
+        await api("/api/logs/config", { mode, melder_debug: melder });
+        logSince = 0;
+        await refreshLog(true);
+        toast("Log-Einstellungen gespeichert");
+      } catch (e) { toast(e.message); }
+    };
+    $("#log-clear").onclick = async () => {
+      if (!confirm("Log im Gateway leeren?")) return;
+      try { await api("/api/logs/clear", {}); logSince = 0; logData = { entries: [], config: logData && logData.config }; paintLog(); toast("Log geleert"); }
+      catch (e) { toast(e.message); }
+    };
+    $("#log-copy").onclick = async () => {
+      const rows = (logData && logData.entries) || [];
+      const text = rows.map(r => `${(r.uptime_ms/1000).toFixed(1)}s\t${logSourceLabel(r)}\t${r.category}\t${r.level}\t${r.message}`).join("\n");
+      try { await navigator.clipboard.writeText(text); toast("Log kopiert"); } catch { toast("Kopieren fehlgeschlagen"); }
+    };
+    $("#log-reload").onclick = () => { logSince = 0; refreshLog(true); };
+    $("#log-live").onchange = (e) => { logRefresh = e.target.value === "1"; setupLogTimer(); };
+    $("#log-filter").onchange = (e) => { logFilter = e.target.value; logSince = 0; refreshLog(true); };
+    $("#log-q").onchange = (e) => { logQuery = e.target.value; logSince = 0; refreshLog(true); };
+    setupLogTimer();
+    if (!logData) refreshLog(true);
+  }
+  const body = $("#log-body");
+  if (!body) return;
+  const rows = (logData && logData.entries) || [];
+  body.innerHTML = rows.length ? rows.map(r => `<tr>
+    <td>${(r.uptime_ms / 1000).toFixed(1)} s</td>
+    <td>${esc(logSourceLabel(r))}</td>
+    <td><span class="badge">${esc(logCategoryLabel(r.category))}</span></td>
+    <td><span class="badge level-${esc(r.level)}">${esc(logLevelLabel(r.level))}</span></td>
+    <td>${esc(r.message)}</td>
+  </tr>`).join("") : `<tr><td colspan="5" class="muted">Noch keine Einträge.</td></tr>`;
+}
+function setupLogTimer() {
+  if (logTimer) clearInterval(logTimer);
+  logTimer = null;
+  if (route === "log" && logRefresh) logTimer = setInterval(() => refreshLog(false), 2000);
 }
 function paintDash() {
   const q = query.toLowerCase();
@@ -503,7 +631,7 @@ async function refresh() {
     snap = await (await fetch("/api/snapshot")).json();
     if (route === "firmware") await loadFirmware();
     const busy = document.activeElement && (document.activeElement.tagName === "INPUT" || document.activeElement.tagName === "SELECT");
-    if ((route !== "node" && route !== "firmware") || !busy) paint();
+    if ((route !== "node" && route !== "firmware" && route !== "log") || !busy) paint();
   } catch (e) { if (!snap) app.innerHTML = "<p>Keine Daten.</p>"; }
 }
 function live() {
@@ -512,7 +640,7 @@ function live() {
   if (!port) return;
   try {
     const ws = new WebSocket(`${proto}://${location.hostname}${port}/`);
-    ws.onmessage = (ev) => { try { snap = JSON.parse(ev.data); const busy = document.activeElement && document.activeElement.tagName === "INPUT"; if ((route !== "node" && route !== "firmware") || !busy) paint(); } catch (e) {} };
+    ws.onmessage = (ev) => { try { snap = JSON.parse(ev.data); const busy = document.activeElement && document.activeElement.tagName === "INPUT"; if ((route !== "node" && route !== "firmware" && route !== "log") || !busy) paint(); } catch (e) {} };
     ws.onclose = () => setTimeout(live, 2000);
   } catch (e) {}
 }

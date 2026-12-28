@@ -38,6 +38,17 @@ SNAPSHOT = {
     ],
 }
 
+LOGS = {
+    "config": {"mode": "compact", "melder_debug": True, "melder_debug_remaining_ms": 780000, "latest_seq": 42},
+    "entries": [
+        {"seq": 38, "uptime_ms": 182400, "source": "gateway", "mac": None, "category": "system", "level": "info", "message": "Gateway gestartet"},
+        {"seq": 39, "uptime_ms": 183050, "source": "node", "mac": "84:F3:EB:99:EA:51", "category": "learn", "level": "info", "message": "Probe"},
+        {"seq": 40, "uptime_ms": 183120, "source": "node", "mac": "84:F3:EB:99:EA:51", "category": "firmware", "level": "info", "message": "v0.2.0"},
+        {"seq": 41, "uptime_ms": 183125, "source": "node", "mac": "84:F3:EB:99:EA:51", "category": "occupancy", "level": "info", "message": "Heartbeat"},
+        {"seq": 42, "uptime_ms": 184800, "source": "gateway", "mac": None, "category": "espnow", "level": "warn", "message": "esp_now_send 84:F3:EB:99:EA:51 FAIL"},
+    ],
+}
+
 FIRMWARE = {
     "gateway_version": "dev",
     "board": "esp32dev",
@@ -57,6 +68,13 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path.startswith("/api/firmware"):
             body = json.dumps(FIRMWARE).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if self.path.startswith("/api/logs"):
+            body = json.dumps(LOGS).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.end_headers()
@@ -94,6 +112,8 @@ class Handler(BaseHTTPRequestHandler):
         body = b'{"ok":true,"token":"preview"}'
         if self.path.startswith("/api/check"):
             body = b'{"ok":true}'
+        if self.path.startswith("/api/logs"):
+            body = json.dumps(LOGS["config"]).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.end_headers()

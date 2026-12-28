@@ -2,6 +2,7 @@
 
 #include "funkmelder/channel_agent.hpp"
 #include "funkmelder/config.hpp"
+#include "funkmelder/event_log.hpp"
 #include "funkmelder/feedback_model.hpp"
 #include "funkmelder/firmware_queue.hpp"
 #include "funkmelder/ports.hpp"
@@ -59,7 +60,20 @@ public:
     return true;
   }
 
+  EventLog* eventLog() { return log_; }
+  const EventLog* eventLog() const { return log_; }
+  void setEventLog(EventLog* log) { log_ = log; }
+
+  void noteEspNowTxResult(const MacAddress& dest, bool ok, uint32_t now_ms);
+  void noteRxOverflow(uint32_t overflow_total, uint32_t now_ms);
+
 private:
+  void logFrame(const DecodedFrame& frame, int8_t rssi, bool outbound, bool send_ok);
+  void logText(LogSource src, const MacAddress* mac, LogCategory cat, LogLevel lvl,
+               const char* message);
+
+  EventLog* log_ = nullptr;
+  uint32_t last_rx_overflow_logged_ = 0;
   void publish(uint8_t group_mask);
   void persist();
   void clearRange(uint16_t base, uint8_t count, uint8_t& group_mask);
