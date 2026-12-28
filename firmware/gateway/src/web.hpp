@@ -56,6 +56,7 @@ private:
   void handleLogsClear();
   void persistLogConfig();
   void loadLogConfig();
+  String postBodyFromArgsOrPlain(const char* const* keys, std::size_t key_count);
 
   GatewayApplication& app_;
   EventLog& log_;

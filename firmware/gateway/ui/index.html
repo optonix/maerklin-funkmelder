@@ -142,6 +142,7 @@ let logRefresh = true;
 let logFilter = "all";
 let logQuery = "";
 let logTimer = null;
+let logConfigDirty = false;
 const colors = ["#0c6b52","#1d4e89","#9a5b12","#7a3e6d","#2f6f4e","#8a3d32","#3d5a80","#6b4f2a"];
 
 function theme(next) {
@@ -272,6 +273,18 @@ function formBusy() {
   const tag = el.tagName;
   return tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA";
 }
+function syncLogConfigSelects() {
+  const cfg = logData && logData.config;
+  if (!cfg || !$("#log-shell") || logConfigDirty) return;
+  const mode = $("#log-mode");
+  const melder = $("#log-melder");
+  if (!mode || !melder) return;
+  const editing = document.activeElement === mode || document.activeElement === melder;
+  if (editing) return;
+  if (cfg.mode && mode.value !== cfg.mode) mode.value = cfg.mode;
+  const wantMelder = cfg.melder_debug ? "1" : "0";
+  if (melder.value !== wantMelder) melder.value = wantMelder;
+}
 function updateLogStatus() {
   const hint = $("#log-melder-hint");
   if (!hint) return;
@@ -280,6 +293,7 @@ function updateLogStatus() {
   hint.textContent = melderLeft;
   const count = $("#log-count");
   if (count && cfg && cfg.latest_seq != null) count.textContent = String(cfg.latest_seq);
+  syncLogConfigSelects();
 }
 function updateLogTable() {
   const body = $("#log-body");
@@ -309,7 +323,10 @@ async function refreshLog(full) {
       logData.entries = (logData.entries || []).concat(data.entries || []);
     }
     if (data.config && data.config.latest_seq) logSince = data.config.latest_seq;
-    if (route === "log") updateLogTable();
+    if (route === "log") {
+      updateLogTable();
+      syncLogConfigSelects();
+    }
   } catch (e) { if (route === "log") toast(e.message); }
 }
 function mountLogShell() {
@@ -343,11 +360,14 @@ function mountLogShell() {
       </div>
       <div class="log-scroll"><table class="log-table"><thead><tr><th>Zeit</th><th>Quelle</th><th>Kategorie</th><th>Stufe</th><th>Meldung</th></tr></thead><tbody id="log-body"></tbody></table></div>
     </article>`;
+    $("#log-mode").onchange = () => { logConfigDirty = true; };
+    $("#log-melder").onchange = () => { logConfigDirty = true; };
     $("#log-apply").onclick = async () => {
       try {
         const mode = $("#log-mode").value;
         const melder = $("#log-melder").value === "1" ? "1" : "0";
         await api("/api/logs/config", { mode, melder_debug: melder });
+        logConfigDirty = false;
         logSince = 0;
         await refreshLog(true);
         toast("Log-Einstellungen gespeichert");

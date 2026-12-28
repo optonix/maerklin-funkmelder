@@ -607,8 +607,35 @@ void StatusSite::handleLogs() {
   delete[] body;
 }
 
+String StatusSite::postBodyFromArgsOrPlain(const char* const* keys, std::size_t key_count) {
+  bool any_named = false;
+  for (std::size_t i = 0; i < key_count; ++i) {
+    if (keys[i] != nullptr && server_.hasArg(keys[i])) {
+      any_named = true;
+      break;
+    }
+  }
+  if (!any_named) {
+    return server_.arg("plain");
+  }
+  String body;
+  for (std::size_t i = 0; i < key_count; ++i) {
+    if (keys[i] == nullptr || !server_.hasArg(keys[i])) {
+      continue;
+    }
+    if (body.length() > 0) {
+      body += "&";
+    }
+    body += keys[i];
+    body += "=";
+    body += server_.arg(keys[i]);
+  }
+  return body;
+}
+
 void StatusSite::handleLogsConfig() {
-  const String raw = server_.arg("plain");
+  static const char* kKeys[] = {"mode", "melder_debug", "clear"};
+  const String raw = postBodyFromArgsOrPlain(kKeys, sizeof(kKeys) / sizeof(kKeys[0]));
   LogMode mode = log_.mode();
   bool melder = log_.melderDebug();
   bool clear = false;
