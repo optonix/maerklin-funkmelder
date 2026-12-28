@@ -143,6 +143,30 @@ void test_radio_occupancy_reaches_subscribed_client() {
   TEST_ASSERT_TRUE(command.target == node);
 }
 
+void test_registry_roundtrip_uses_store() {
+  FakeClock clock;
+  FakeRadio radio;
+  FakeUdp udp;
+  FakeStore store;
+  funkmelder::GatewayApplication writer(funkmelder::defaultGatewayConfig(), clock, radio, udp,
+                                        &store);
+  funkmelder::MacAddress mac{};
+  mac.bytes[5] = 9;
+  TEST_ASSERT_TRUE(writer.assignNode(mac, 17, 2, "Hof"));
+  TEST_ASSERT_TRUE(store.saves_ >= 1);
+  TEST_ASSERT_EQUAL_UINT(2 + funkmelder::kRegistryRecordBytes, store.blob_.size());
+
+  funkmelder::GatewayApplication reader(funkmelder::defaultGatewayConfig(), clock, radio, udp,
+                                        &store);
+  reader.loadRegistry();
+  TEST_ASSERT_EQUAL_UINT(1, reader.registry().usedCount());
+  const funkmelder::NodeRecord* node = reader.registry().find(mac);
+  TEST_ASSERT_NOT_NULL(node);
+  TEST_ASSERT_EQUAL_UINT16(17, node->base_address);
+  TEST_ASSERT_EQUAL_UINT8(2, node->channel_count);
+  TEST_ASSERT_EQUAL_STRING("Hof", node->name);
+}
+
 void test_manual_mapping_moves_bits() {
   FakeClock clock;
   FakeRadio radio;
@@ -163,6 +187,7 @@ void test_manual_mapping_moves_bits() {
 int runTests() {
   UNITY_BEGIN();
   RUN_TEST(test_radio_occupancy_reaches_subscribed_client);
+  RUN_TEST(test_registry_roundtrip_uses_store);
   RUN_TEST(test_manual_mapping_moves_bits);
   return UNITY_END();
 }

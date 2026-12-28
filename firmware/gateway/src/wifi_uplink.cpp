@@ -96,7 +96,7 @@ void WifiUplink::portal(GatewayConfig& config) {
   dns.start(53, "*", ap_ip);
   WebServer server(80);
   server.on("/", HTTP_GET, [&]() {
-    char page[1200];
+    static char page[1200];
     std::snprintf(
         page, sizeof(page),
         "<!doctype html><meta charset=utf-8><title>Funkmelder Gateway</title>"
