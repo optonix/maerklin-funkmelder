@@ -39,8 +39,17 @@ an ist.
 
 Der Knoten hängt nicht dauerhaft im WLAN. Er tastet die Eingänge im Light-Sleep ab,
 sendet nur bei einer stabilen Änderung und zusätzlich einen Heartbeat. Das Gateway
-ist selbst im Heim-WLAN; ESP-NOW läuft auf dem Kanal des Routers. Einrichtung,
-fester Routerkanal und Fern-OTA: [docs/wlan.md](docs/wlan.md).
+ist selbst im Heim-WLAN; ESP-NOW läuft auf dem Kanal des Routers.
+
+**Wichtig (WLAN-Gateway, automatischer Zugbetrieb):** Die Melder haben keine
+WLAN-IP und sprechen nur per ESP-NOW mit dem Gateway — der ESP32 hat aber nur ein
+2,4-GHz-Radio; ESP-NOW teilt sich den Kanal mit der Router-Verbindung. **Autokanal
+am Router kann Belegtmeldungen für Sekunden ausfallen lassen** (Kanalwechsel → Scan
+der Knoten), genug für iTrain/Rocrail, um Halte- oder Schattenbahnhof-Abschnitte
+zu überfahren. **2,4-GHz-Kanal im Router fest einstellen** (z. B. 1, 6 oder 11) oder
+das Ethernet-Gateway nutzen. Ausführlich: [docs/wlan.md](docs/wlan.md).
+
+Einrichtung und Fern-OTA: ebenfalls [docs/wlan.md](docs/wlan.md).
 
 Ausführlich: [docs/architektur.md](docs/architektur.md).
 
