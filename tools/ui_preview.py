@@ -117,7 +117,18 @@ class Handler(BaseHTTPRequestHandler):
         if self.path.startswith("/api/firmware/gateway/github") or self.path.startswith(
             "/api/firmware/node/github"
         ):
-            body = b'{"ok":true}'
+            lines = [
+                b'{"phase":"connecting"}\n',
+                b'{"phase":"downloading","bytes":65536,"total":1124544}\n',
+                b'{"phase":"flashing"}\n',
+                b'{"phase":"done","version":"v0.1.3"}\n',
+            ]
+            self.send_response(200)
+            self.send_header("Content-Type", "application/x-ndjson")
+            self.end_headers()
+            for line in lines:
+                self.wfile.write(line)
+            return
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.end_headers()

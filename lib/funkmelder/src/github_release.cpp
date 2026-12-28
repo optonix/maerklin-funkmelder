@@ -73,6 +73,41 @@ const char* githubReleaseAssetFileName(const char* url) {
   return slash != nullptr ? slash + 1 : nullptr;
 }
 
+bool githubReleaseTagFromUrl(const char* url, char* tag_out, std::size_t tag_cap) {
+  if (tag_out == nullptr || tag_cap == 0 || !isAllowedGithubReleaseAssetUrl(url)) {
+    return false;
+  }
+  const char* rest = url + kPrefixLen;
+  const char* slash = std::strchr(rest, '/');
+  if (slash == nullptr) {
+    return false;
+  }
+  const std::size_t len = static_cast<std::size_t>(slash - rest);
+  if (len == 0 || len + 1 >= tag_cap) {
+    return false;
+  }
+  std::memcpy(tag_out, rest, len);
+  tag_out[len] = '\0';
+  return true;
+}
+
+bool isAllowedGithubRedirectHost(const char* host) {
+  if (host == nullptr || host[0] == '\0') {
+    return false;
+  }
+  static const char* kHosts[] = {
+      "objects.githubusercontent.com",
+      "release-assets.githubusercontent.com",
+      "github.com",
+  };
+  for (const char* allowed : kHosts) {
+    if (std::strcmp(host, allowed) == 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
 bool githubReleaseAssetMatches(const char* url, GithubReleaseAssetKind kind) {
   const char* name = githubReleaseAssetFileName(url);
   if (name == nullptr) {

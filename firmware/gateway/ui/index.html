@@ -89,7 +89,14 @@ label { display: grid; gap: 4px; font-size: 13px; color: var(--muted); }
 dialog { border: 0; border-radius: 18px; padding: 18px; background: var(--card); color: var(--ink); max-width: 420px; box-shadow: var(--shadow); }
 dialog::backdrop { background: rgba(0,0,0,.45); }
 .bar { height: 8px; background: var(--bg2); border-radius: 99px; overflow: hidden; }
-.bar > div { height: 100%; width: 0; background: var(--accent); }
+.bar > div { height: 100%; width: 0; background: var(--accent); transition: width 0.2s ease; }
+.bar.indeterminate > div { width: 40% !important; animation: ota-slide 1.1s ease-in-out infinite; }
+@keyframes ota-slide { 0% { transform: translateX(-120%); } 100% { transform: translateX(320%); } }
+.ota-panel { border-color: var(--accent); margin-bottom: 12px; }
+.ota-panel.error { border-color: var(--bad); background: color-mix(in srgb, var(--bad) 6%, var(--card)); }
+.ota-message { font-size: 16px; font-weight: 600; margin: 8px 0 10px; }
+.ota-meta { font-size: 13px; }
+button:disabled { opacity: 0.55; cursor: not-allowed; }
 .toast { position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%); background: var(--ink); color: var(--bg); padding: 10px 14px; border-radius: 12px; display: none; }
 .log-table { width: 100%; border-collapse: collapse; font-size: 13px; margin-top: 10px; }
 .log-table th, .log-table td { border-bottom: 1px solid var(--line); padding: 6px 8px; text-align: left; vertical-align: top; }
@@ -158,6 +165,7 @@ const fromHash = { "": "dash", "#/": "dash", "#/lernen": "learn", "#/adressen": 
 const logModeLabels = { off: "Aus", compact: "Kompakt", verbose: "Ausführlich" };
 let releaseInfo = null;
 let firmwareInfo = null;
+let fwOta = null;
 document.querySelectorAll("nav button").forEach(b => b.onclick = () => { location.hash = hashes[b.dataset.go]; });
 window.addEventListener("hashchange", () => { route = fromHash[location.hash] || "dash"; selected = ""; setupLogTimer(); paint(); });
 route = fromHash[location.hash] || "dash";
@@ -167,6 +175,28 @@ function toast(text) {
   el.textContent = text;
   el.style.display = "block";
   setTimeout(() => el.style.display = "none", 2400);
+}
+async function copyTextToClipboard(text) {
+  if (navigator.clipboard && window.isSecureContext) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch (e) {}
+  }
+  const ta = document.createElement("textarea");
+  ta.value = text;
+  ta.setAttribute("readonly", "");
+  ta.style.position = "fixed";
+  ta.style.left = "-9999px";
+  ta.style.top = "0";
+  document.body.appendChild(ta);
+  ta.focus();
+  ta.select();
+  ta.setSelectionRange(0, text.length);
+  let ok = false;
+  try { ok = document.execCommand("copy"); } catch (e) { ok = false; }
+  document.body.removeChild(ta);
+  return ok;
 }
 function esc(s) { return String(s ?? "").replace(/[&<>"']/g, c => ({ "&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;" }[c])); }
 function age(ms) {
@@ -242,7 +272,13 @@ function paint() {
   if (route === "dash") paintDash();
   else if (route === "learn") paintLearn();
   else if (route === "map") paintMap();
-  else if (route === "firmware") paintFirmware();
+  else if (route === "firmware") {
+    if (firmwareOtaBusy() && $("#fw-firmware-root")) {
+      syncFwOtaPanel();
+      return;
+    }
+    paintFirmware();
+  }
   else if (route === "log") {
     if ($("#log-shell")) updateLogTable();
     else mountLogShell();
@@ -272,6 +308,135 @@ function formBusy() {
   if (!el || !app.contains(el)) return false;
   const tag = el.tagName;
   return tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA";
+}
+function firmwareOtaBusy() { return !!(fwOta && fwOta.active); }
+function skipFirmwarePaint() { return route === "firmware" && (firmwareOtaBusy() || formBusy()); }
+function fwKb(n) { return (n / 1024).toFixed(0); }
+function fwElapsedSec() {
+  return fwOta && fwOta.startedAt ? Math.max(0, Math.floor((Date.now() - fwOta.startedAt) / 1000)) : 0;
+}
+function applyFwOtaPhase(obj) {
+  if (!fwOta || !obj || !obj.phase) return;
+  fwOta.phase = obj.phase;
+  fwOta.targetVersion = obj.version || fwOta.targetVersion;
+  fwOta.error = obj.error || null;
+  const bytes = Number(obj.bytes) || 0;
+  const total = Number(obj.total) || 0;
+  fwOta.indeterminate = obj.phase === "connecting" || obj.phase === "rebooting" ||
+    obj.phase === "flashing" || (obj.phase === "downloading" && !(total > 0));
+  if (total > 0 && bytes >= 0) fwOta.pct = Math.min(100, Math.round((100 * bytes) / total));
+  else if (obj.phase === "done") fwOta.pct = 100;
+  else fwOta.pct = 0;
+  if (obj.phase === "error") {
+    fwOta.message = "Fehler: " + (obj.error || "Unbekannt");
+    fwOta.active = false;
+  } else if (obj.phase === "connecting") fwOta.message = "Verbinde mit GitHub …";
+  else if (obj.phase === "downloading") {
+    fwOta.message = total > 0
+      ? `Lade Firmware herunter … ${fwOta.pct} % (${fwKb(bytes)} / ${fwKb(total)} KB)`
+      : `Lade Firmware herunter … ${fwKb(bytes)} KB (${fwElapsedSec()} s)`;
+  } else if (obj.phase === "flashing") fwOta.message = "Verarbeite & flashe …";
+  else if (obj.phase === "rebooting") fwOta.message = `Gateway startet neu … (${fwElapsedSec()} s)`;
+  else if (obj.phase === "done") {
+    fwOta.message = fwOta.targetVersion
+      ? `Erfolgreich aktualisiert auf ${fwOta.targetVersion}!`
+      : "Firmware-Update abgeschlossen!";
+    fwOta.pct = 100;
+    fwOta.indeterminate = false;
+  }
+  syncFwOtaPanel();
+}
+function syncFwOtaPanel() {
+  const panel = $("#fw-ota-panel");
+  if (!panel || !fwOta) return;
+  panel.style.display = "block";
+  panel.classList.toggle("error", fwOta.phase === "error");
+  const msg = $("#fw-ota-msg");
+  const meta = $("#fw-ota-meta");
+  const bar = $("#fw-ota-bar");
+  const fill = $("#fw-ota-fill");
+  if (msg) msg.textContent = fwOta.message || "Firmware-Update …";
+  if (meta) meta.textContent = fwOta.phase === "error" ? "" : `Phase: ${fwOta.phase} · ${fwElapsedSec()} s`;
+  if (bar && fill) {
+    bar.classList.toggle("indeterminate", !!fwOta.indeterminate);
+    fill.style.width = fwOta.indeterminate ? "40%" : fwOta.pct + "%";
+  }
+  setFirmwareControlsDisabled(firmwareOtaBusy());
+}
+function setFirmwareControlsDisabled(disabled) {
+  app.querySelectorAll("#gw-gh,#gw-local,#node-gh,#node-local,#all,.upd").forEach(b => { b.disabled = disabled; });
+}
+function beginFwOta(kind) {
+  fwOta = { active: true, kind, phase: "start", message: "Firmware-Update wird vorbereitet …", pct: 0, indeterminate: true, startedAt: Date.now(), error: null };
+  syncFwOtaPanel();
+}
+async function readNdjsonStream(res, onEvent) {
+  if (!res.body || !res.body.getReader) {
+    const text = await res.text();
+    text.split("\n").forEach(line => { line = line.trim(); if (!line) return; try { onEvent(JSON.parse(line)); } catch (e) {} });
+    return;
+  }
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buf = "";
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buf += decoder.decode(value, { stream: true });
+    let nl;
+    while ((nl = buf.indexOf("\n")) >= 0) {
+      const line = buf.slice(0, nl).trim();
+      buf = buf.slice(nl + 1);
+      if (!line) continue;
+      try { onEvent(JSON.parse(line)); } catch (e) {}
+    }
+  }
+  if (buf.trim()) { try { onEvent(JSON.parse(buf.trim())); } catch (e) {} }
+}
+async function postGithubOta(path, fields) {
+  if (!token) await login();
+  const headers = { "X-Token": token, "Content-Type": "application/x-www-form-urlencoded" };
+  let res = await fetch(path, { method: "POST", headers, body: new URLSearchParams(fields) });
+  if (res.status === 401) { await login(); res = await fetch(path, { method: "POST", headers: { ...headers, "X-Token": token }, body: new URLSearchParams(fields) }); }
+  if (!res.ok && res.status !== 200) {
+    const t = await res.text();
+    throw new Error(t || `HTTP ${res.status}`);
+  }
+  let last = null;
+  await readNdjsonStream(res, ev => { last = ev; applyFwOtaPhase(ev); });
+  if (last && last.phase === "error") throw new Error(last.error || "Update fehlgeschlagen");
+  return last;
+}
+async function pollGatewayAfterOta(expectedVersion) {
+  if (!fwOta) beginFwOta("gateway");
+  fwOta.active = true;
+  fwOta.phase = "rebooting";
+  fwOta.indeterminate = true;
+  fwOta.message = "Gateway startet neu … (0 s)";
+  syncFwOtaPanel();
+  const started = Date.now();
+  const deadline = started + 45000;
+  let lastErr = "";
+  while (Date.now() < deadline) {
+    fwOta.message = `Gateway startet neu … (${Math.floor((Date.now() - started) / 1000)} s)`;
+    syncFwOtaPanel();
+    await new Promise(r => setTimeout(r, 1500));
+    try {
+      snap = await (await fetch("/api/snapshot")).json();
+      await loadFirmware();
+      const ver = (firmwareInfo && firmwareInfo.gateway_version) || (snap && snap.firmware) || "";
+      if (!expectedVersion || ver === expectedVersion || ver !== "dev") {
+        applyFwOtaPhase({ phase: "done", version: ver || expectedVersion });
+        fwOta.active = false;
+        setFirmwareControlsDisabled(false);
+        paintFirmware();
+        return;
+      }
+    } catch (e) { lastErr = e.message; }
+  }
+  applyFwOtaPhase({ phase: "error", error: lastErr || "Gateway nach 45 s nicht erreichbar" });
+  setFirmwareControlsDisabled(false);
+  throw new Error(fwOta.message);
 }
 function syncLogConfigSelects() {
   const cfg = logData && logData.config;
@@ -381,7 +546,8 @@ function mountLogShell() {
     $("#log-copy").onclick = async () => {
       const rows = (logData && logData.entries) || [];
       const text = rows.map(r => `${(r.uptime_ms/1000).toFixed(1)}s\t${logSourceLabel(r)}\t${r.category}\t${r.level}\t${r.message}`).join("\n");
-      try { await navigator.clipboard.writeText(text); toast("Log kopiert"); } catch { toast("Kopieren fehlgeschlagen"); }
+      const ok = await copyTextToClipboard(text);
+      toast(ok ? "Log kopiert" : "Kopieren fehlgeschlagen");
     };
     $("#log-reload").onclick = () => { logSince = 0; refreshLog(true); };
     $("#log-live").onchange = (e) => { logRefresh = e.target.value === "1"; setupLogTimer(); };
@@ -522,21 +688,32 @@ function assetUrl(match) {
   const hit = assets.find(a => match(a.name || ""));
   return hit ? hit.browser_download_url : "";
 }
-async function uploadBlob(path, blob, filename, extra) {
+async function uploadBlob(path, blob, filename, extra, hooks) {
   if (!token) await login();
   const send = () => new Promise((resolve) => {
     const xhr = new XMLHttpRequest();
     xhr.open("POST", path);
     xhr.setRequestHeader("X-Token", token);
-    xhr.onload = () => resolve(xhr);
+    let processing = false;
+    xhr.upload.onloadstart = () => { if (hooks && hooks.onUploadStart) hooks.onUploadStart(blob.size || 0); };
+    xhr.upload.onprogress = (ev) => {
+      if (!hooks || !hooks.onUploadProgress) return;
+      if (ev.lengthComputable) hooks.onUploadProgress(ev.loaded, ev.total);
+      else hooks.onUploadProgress(ev.loaded, blob.size || 0);
+    };
+    xhr.upload.onload = () => {
+      processing = true;
+      if (hooks && hooks.onProcessing) hooks.onProcessing();
+    };
+    xhr.onload = () => resolve({ xhr, processing });
     const body = new FormData();
     body.append("firmware", blob, filename);
     if (extra) Object.entries(extra).forEach(([k, v]) => body.append(k, v));
     xhr.send(body);
   });
-  let xhr = await send();
-  if (xhr.status === 401) { await login(); xhr = await send(); }
-  if (xhr.status !== 200) throw new Error(xhr.responseText || "Upload fehlgeschlagen");
+  let out = await send();
+  if (out.xhr.status === 401) { await login(); out = await send(); }
+  if (out.xhr.status !== 200) throw new Error(out.xhr.responseText || `Upload fehlgeschlagen (HTTP ${out.xhr.status})`);
 }
 function paintFirmware() {
   const latest = releaseInfo && releaseInfo.tag_name ? releaseInfo.tag_name : "";
@@ -547,7 +724,13 @@ function paintFirmware() {
     : n => n.includes("gateway-esp32dev") && n.endsWith("-ota.bin");
   const nodeAsset = n => n.startsWith("funkmelder-node-") && n.endsWith(".bin");
   const nodes = (firmwareInfo && firmwareInfo.nodes) || [];
-  app.innerHTML = `<article class="panel">
+  app.innerHTML = `<article class="panel ota-panel" id="fw-ota-panel" style="display:${firmwareOtaBusy() ? "block" : "none"}">
+    <h2>Firmware-Aktualisierung</h2>
+    <div class="ota-message" id="fw-ota-msg">${esc(fwOta && fwOta.message ? fwOta.message : "Bereit")}</div>
+    <div class="bar" id="fw-ota-bar"><div id="fw-ota-fill"></div></div>
+    <p class="muted ota-meta" id="fw-ota-meta"></p>
+  </article>
+  <div id="fw-firmware-root"><article class="panel">
     <h2>Gateway</h2>
     <p>Installiert: <strong>${esc(gw || "–")}</strong> · Neueste Version: <strong>${esc(latest || (releaseInfo && releaseInfo.error) || "wird geladen …")}</strong></p>
     <p class="muted">${versionNewer(latest, gw) ? "Ein Gateway-Update ist verfügbar." : "Das Gateway ist auf dem bekannten Stand oder die Prüfung steht noch aus."}</p>
@@ -574,41 +757,91 @@ function paintFirmware() {
     <p>Installiert ${esc(n.fw || "unbekannt")} · Ziel ${esc((firmwareInfo && firmwareInfo.target_version) || latest || "–")}</p>
     <p class="muted">${esc(statusLabel(n.status))}</p>
     <button class="primary upd" data-mac="${esc(n.mac)}" type="button">Diesen Knoten aktualisieren</button>
-  </article>`).join("") || "<p class=muted>Noch keine übernommenen Knoten.</p>"}</div>`;
+  </article>`).join("") || "<p class=muted>Noch keine übernommenen Knoten.</p>"}</div></div>`;
+  if (firmwareOtaBusy()) syncFwOtaPanel();
+  else setFirmwareControlsDisabled(false);
+  const uploadHooks = (label) => ({
+    onUploadStart(total) {
+      applyFwOtaPhase({ phase: "downloading", bytes: 0, total });
+      fwOta.message = `Hochladen … 0 % (0 / ${fwKb(total)} KB)`;
+      syncFwOtaPanel();
+    },
+    onUploadProgress(loaded, total) {
+      const t = total || loaded || 1;
+      const pct = Math.min(100, Math.round((100 * loaded) / t));
+      applyFwOtaPhase({ phase: "downloading", bytes: loaded, total: t });
+      fwOta.message = `Hochladen … ${pct} % (${fwKb(loaded)} / ${fwKb(t)} KB)`;
+      syncFwOtaPanel();
+    },
+    onProcessing() {
+      applyFwOtaPhase({ phase: "flashing" });
+      fwOta.message = label || "Verarbeite & flashe …";
+      syncFwOtaPanel();
+    }
+  });
   $("#gw-gh").onclick = async () => {
     try {
+      beginFwOta("gateway");
       if (!releaseInfo || !releaseInfo.assets) await loadRelease();
       const url = assetUrl(gwAsset);
       if (!url) throw new Error("Kein passendes Gateway-OTA-Abbild im Release");
-      await api("/api/firmware/gateway/github", { url });
-      toast("Gateway lädt Firmware von GitHub und startet neu");
-    } catch (e) { toast(e.message); }
+      const expect = (releaseInfo && releaseInfo.tag_name) || "";
+      try { await postGithubOta("/api/firmware/gateway/github", { url }); }
+      catch (e) { if (fwOta.phase !== "done" && fwOta.phase !== "rebooting") applyFwOtaPhase({ phase: "rebooting" }); }
+      await pollGatewayAfterOta(expect);
+    } catch (e) {
+      applyFwOtaPhase({ phase: "error", error: e.message });
+      setFirmwareControlsDisabled(false);
+      toast(e.message);
+    }
   };
   $("#gw-local").onclick = async () => {
     const file = $("#gw-file").files[0]; if (!file) return;
-    try { await uploadBlob("/api/ota", file, file.name); toast("Gateway übernimmt die Firmware"); }
-    catch (e) { toast(e.message); }
+    try {
+      beginFwOta("gateway");
+      await uploadBlob("/api/ota", file, file.name, null, uploadHooks("Flashe Gateway-Firmware …"));
+      applyFwOtaPhase({ phase: "rebooting" });
+      await pollGatewayAfterOta(latest || "");
+    } catch (e) {
+      applyFwOtaPhase({ phase: "error", error: e.message });
+      setFirmwareControlsDisabled(false);
+      toast(e.message);
+    }
   };
   const storeNode = async (blob, name, version) => {
-    await uploadBlob("/api/firmware/node?version=" + encodeURIComponent(version || latest || "unknown"), blob, name);
-    toast("Knoten-Abbild gespeichert");
+    beginFwOta("node");
+    await uploadBlob("/api/firmware/node?version=" + encodeURIComponent(version || latest || "unknown"), blob, name, null, uploadHooks("Speichere Knoten-Abbild …"));
+    applyFwOtaPhase({ phase: "done", version: version || latest || "unknown" });
+    fwOta.active = false;
+    setFirmwareControlsDisabled(false);
     await loadFirmware();
     paintFirmware();
   };
   $("#node-gh").onclick = async () => {
     try {
+      beginFwOta("node");
       if (!releaseInfo || !releaseInfo.assets) await loadRelease();
       const url = assetUrl(nodeAsset);
       if (!url) throw new Error("Kein Knoten-Abbild im Release");
-      await api("/api/firmware/node/github", { url, version: latest || "unknown" });
-      toast("Knoten-Abbild von GitHub gespeichert");
+      const ver = latest || "unknown";
+      await postGithubOta("/api/firmware/node/github", { url, version: ver });
+      fwOta.active = false;
+      setFirmwareControlsDisabled(false);
       await loadFirmware();
       paintFirmware();
-    } catch (e) { toast(e.message); }
+    } catch (e) {
+      applyFwOtaPhase({ phase: "error", error: e.message });
+      setFirmwareControlsDisabled(false);
+      toast(e.message);
+    }
   };
   $("#node-local").onclick = async () => {
     const file = $("#node-file").files[0]; if (!file) return;
-    try { await storeNode(file, file.name, latest || "unknown"); } catch (e) { toast(e.message); }
+    try { await storeNode(file, file.name, latest || "unknown"); } catch (e) {
+      applyFwOtaPhase({ phase: "error", error: e.message });
+      setFirmwareControlsDisabled(false);
+      toast(e.message);
+    }
   };
   $("#all").onclick = async () => {
     try { await api("/api/firmware/update", { all: "1" }); toast("Aktualisierung eingereiht"); await loadFirmware(); paintFirmware(); }
@@ -679,7 +912,10 @@ async function refresh() {
       if ($("#log-body") && !formBusy()) updateLogTable();
       return;
     }
-    if ((route !== "node" && route !== "firmware") || !formBusy()) paint();
+    if (route !== "node" && route !== "firmware") paint();
+    else if (route === "firmware" && !skipFirmwarePaint()) paint();
+    else if (route === "node" && !formBusy()) paint();
+    else if (route === "firmware" && firmwareOtaBusy()) syncFwOtaPanel();
   } catch (e) { if (!snap) app.innerHTML = "<p>Keine Daten.</p>"; }
 }
 function live() {
@@ -695,7 +931,10 @@ function live() {
           if ($("#log-body") && !formBusy()) updateLogTable();
           return;
         }
-        if ((route !== "node" && route !== "firmware") || !formBusy()) paint();
+        if (route !== "node" && route !== "firmware") paint();
+    else if (route === "firmware" && !skipFirmwarePaint()) paint();
+    else if (route === "node" && !formBusy()) paint();
+    else if (route === "firmware" && firmwareOtaBusy()) syncFwOtaPanel();
       } catch (e) {}
     };
     ws.onclose = () => setTimeout(live, 2000);

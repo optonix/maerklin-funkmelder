@@ -35,6 +35,14 @@ void test_github_release_url_validation() {
       "https://github.com/optonix/maerklin-funkmelder/releases/download/v0.2.1/../secret.bin"));
   TEST_ASSERT_FALSE(funkmelder::githubReleaseAssetMatches(
       kNodeUrl, funkmelder::GithubReleaseAssetKind::GatewayEsp32DevOta));
+
+  char tag[16];
+  TEST_ASSERT_TRUE(funkmelder::githubReleaseTagFromUrl(kNodeUrl, tag, sizeof(tag)));
+  TEST_ASSERT_EQUAL_STRING("v0.2.1", tag);
+  TEST_ASSERT_TRUE(
+      funkmelder::isAllowedGithubRedirectHost("release-assets.githubusercontent.com"));
+  TEST_ASSERT_TRUE(funkmelder::isAllowedGithubRedirectHost("objects.githubusercontent.com"));
+  TEST_ASSERT_FALSE(funkmelder::isAllowedGithubRedirectHost("evil.example"));
 }
 
 int runTests() {

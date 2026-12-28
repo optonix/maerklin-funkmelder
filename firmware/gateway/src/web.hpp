@@ -48,6 +48,9 @@ private:
   void handleFirmwareUpdate();
   void handleGatewayGithub();
   void handleNodeGithub();
+  void beginOtaProgressStream();
+  void emitOtaProgress(const char* line);
+  void endOtaProgressStream();
   void handleNodeImageDownload();
   void syncOtaAccessPoint();
   void drainRadioEvents();
