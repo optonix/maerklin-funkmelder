@@ -43,6 +43,11 @@ constexpr std::size_t kCommandFrameSize = 48;
 constexpr std::size_t kCommandMacLength = 16;
 constexpr uint8_t kCommandEnterConfig = 1;
 constexpr uint8_t kCommandSetChannels = 2;
+constexpr uint8_t kCommandUpdateFirmware = 3;
+// Used when a node has not stored an installation secret yet. The gateway
+// signs a second copy of each command with this key so discovery-only nodes
+// can still accept remote config and fleet OTA.
+constexpr char kDefaultCommandSecret[] = "funkmelder";
 
 struct AuthCommand {
   MacAddress target{};
@@ -86,14 +91,19 @@ struct DecodedFrame {
 };
 
 bool encodeFrame(const DecodedFrame& frame, uint8_t out[kFrameSize]);
-bool encodeInfo(const MacAddress& node, uint8_t wifi_channel, const char* text, uint8_t out[kFrameSize]);
+bool encodeInfo(const MacAddress& node, uint8_t wifi_channel, const char* text,
+                uint8_t out[kFrameSize]);
 bool decodeFrame(const uint8_t* data, std::size_t length, DecodedFrame& out);
 
 // Authenticated command. HMAC-SHA256 (first 16 bytes) over the header, keyed by
-// the installation secret. An empty secret never verifies.
+// the installation secret. An empty secret uses kDefaultCommandSecret.
 bool encodeAuthCommand(const AuthCommand& command, const char* secret,
                        uint8_t out[kCommandFrameSize]);
 bool decodeAuthCommand(const uint8_t* data, std::size_t length, const char* secret,
                        AuthCommand& out);
+// Accepts the stored secret, or kDefaultCommandSecret when the node secret is empty.
+bool decodeAuthCommandForNode(const uint8_t* data, std::size_t length, const char* secret,
+                              AuthCommand& out);
+const char* commandSecret(const char* secret);
 
 }  // namespace funkmelder

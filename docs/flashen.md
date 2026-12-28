@@ -35,6 +35,10 @@ Access-Point `Funkmelder-XXXX` auf. Passwort: `funkmelder`. Im Browser
 startet neu in den Meldebetrieb.
 
 OTA (`ArduinoOTA`) läuft nur in diesem Portal, nicht im Schlafzyklus.
+Zusätzlich kann die Gateway-Seite **Firmware** ein Knoten-Abbild speichern und
+den Melder per signiertem Befehl auf den Zugangspunkt `Funkmelder-OTA` holen.
+Der Melder lädt `/firmware/node.bin` und startet neu. Mehrere Knoten kommen
+nacheinander dran.
 
 ## Gateway
 

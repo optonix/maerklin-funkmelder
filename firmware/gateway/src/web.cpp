@@ -5,6 +5,7 @@
 #include "version.hpp"
 #include "wifi_uplink.hpp"
 
+#include <LittleFS.h>
 #include <Preferences.h>
 #include <Update.h>
 #include <WiFi.h>
@@ -84,11 +85,20 @@ void StatusSite::begin() {
     if (guard()) handleReboot();
   });
   server_.on("/api/ota", HTTP_POST, [this]() { handleOta(); }, [this]() { handleOtaUpload(); });
+  server_.on("/api/firmware", HTTP_GET, [this]() { handleFirmware(); });
+  server_.on(
+      "/api/firmware/node", HTTP_POST, [this]() { handleNodeImageDone(); },
+      [this]() { handleNodeImageUpload(); });
+  server_.on("/api/firmware/update", HTTP_POST, [this]() {
+    if (guard()) handleFirmwareUpdate();
+  });
+  server_.on("/firmware/node.bin", HTTP_GET, [this]() { handleNodeImageDownload(); });
   server_.begin();
   ws_.begin();
 }
 
 void StatusSite::handle() {
+  syncOtaAccessPoint();
   server_.handleClient();
   ws_.loop();
   if (ws_.connectedClients() > 0 && static_cast<uint32_t>(millis() - last_push_ms_) > 1000) {
@@ -119,6 +129,11 @@ std::size_t StatusSite::fillSnapshot(char* out, std::size_t cap) {
   fields.learn = app_.learnEnabled(now);
   fields.learn_remaining_ms = app_.learnRemainingMs(now);
   fields.firmware = FW_VERSION;
+#if defined(FUNKMELDER_GATEWAY_WIFI)
+  fields.board = "esp32dev";
+#else
+  fields.board = "wt32-eth01";
+#endif
   fields.ip = ip.c_str();
   fields.ssid = ssid.c_str();
   fields.z21_port = app_.config().udp_port;
@@ -371,6 +386,120 @@ void StatusSite::handleOtaUpload() {
   } else if (upload.status == UPLOAD_FILE_END) {
     Update.end(true);
   }
+}
+
+void StatusSite::handleFirmware() {
+  FirmwareJsonFields fields;
+  fields.gateway_version = FW_VERSION;
+#if defined(FUNKMELDER_GATEWAY_WIFI)
+  fields.board = "esp32dev";
+#else
+  fields.board = "wt32-eth01";
+#endif
+  fields.target_version = app_.firmwareQueue().targetVersion();
+  fields.image_ready = app_.firmwareQueue().imageReady();
+  fields.busy = app_.firmwareQueue().busy();
+  char* body = new char[kJsonCap];
+  if (writeFirmwareJson(app_.registry(), app_.firmwareQueue(), fields, body, kJsonCap) == 0) {
+    delete[] body;
+    sendJson(500, "{\"error\":\"buffer\"}");
+    return;
+  }
+  sendJson(200, body);
+  delete[] body;
+}
+
+void StatusSite::handleNodeImageUpload() {
+  if (!admin_.authorized(server_.header("X-Token").c_str())) {
+    return;
+  }
+  HTTPUpload& upload = server_.upload();
+  if (upload.status == UPLOAD_FILE_START) {
+    LittleFS.remove("/node.bin");
+    node_image_ = LittleFS.open("/node.bin", "w");
+    node_image_ok_ = static_cast<bool>(node_image_);
+  } else if (upload.status == UPLOAD_FILE_WRITE) {
+    if (!node_image_ok_ ||
+        node_image_.write(upload.buf, upload.currentSize) != upload.currentSize) {
+      node_image_ok_ = false;
+    }
+  } else if (upload.status == UPLOAD_FILE_END) {
+    if (node_image_) {
+      node_image_.close();
+    }
+    node_image_ok_ = node_image_ok_ && upload.totalSize > 1024;
+  }
+}
+
+void StatusSite::handleNodeImageDone() {
+  if (!admin_.authorized(server_.header("X-Token").c_str())) {
+    server_.send(401, "text/plain; charset=utf-8", "login");
+    return;
+  }
+  if (!node_image_ok_ || !LittleFS.exists("/node.bin")) {
+    server_.send(500, "text/plain; charset=utf-8", "Abbild fehlt");
+    return;
+  }
+  const String version = server_.arg("version");
+  app_.firmwareQueue().setTargetVersion(version.length() > 0 ? version.c_str() : "unknown");
+  app_.firmwareQueue().setImageReady(true);
+  server_.send(200, "text/plain; charset=utf-8", "ok");
+}
+
+void StatusSite::handleFirmwareUpdate() {
+  if (!app_.firmwareQueue().imageReady()) {
+    server_.send(409, "text/plain; charset=utf-8", "kein Knoten-Abbild");
+    return;
+  }
+  if (server_.arg("all") == "1") {
+    const std::size_t n = app_.requestFleetUpdate();
+    char body[48];
+    std::snprintf(body, sizeof(body), "{\"queued\":%u}", static_cast<unsigned>(n));
+    sendJson(200, body);
+    return;
+  }
+  MacAddress mac{};
+  if (!parseMac(server_.arg("mac").c_str(), mac) || !app_.requestNodeUpdate(mac)) {
+    server_.send(409, "text/plain; charset=utf-8", "nicht eingereiht");
+    return;
+  }
+  server_.send(200, "text/plain; charset=utf-8", "ok");
+}
+
+void StatusSite::handleNodeImageDownload() {
+  if (!LittleFS.exists("/node.bin")) {
+    server_.send(404, "text/plain; charset=utf-8", "kein Abbild");
+    return;
+  }
+  File file = LittleFS.open("/node.bin", "r");
+  if (!file) {
+    server_.send(500, "text/plain; charset=utf-8", "lesen fehlgeschlagen");
+    return;
+  }
+  server_.streamFile(file, "application/octet-stream");
+  file.close();
+}
+
+void StatusSite::syncOtaAccessPoint() {
+  const bool want = app_.otaAccessPointWanted();
+  if (want == ota_ap_up_) {
+    return;
+  }
+  if (want) {
+    const uint8_t channel = app_.radioChannel() == 0 ? espnow_channel_ : app_.radioChannel();
+#if defined(FUNKMELDER_GATEWAY_WIFI)
+    WiFi.mode(WIFI_AP_STA);
+#else
+    WiFi.mode(WIFI_AP);
+#endif
+    ota_ap_up_ = WiFi.softAP("Funkmelder-OTA", "funkmelder", channel);
+    return;
+  }
+  WiFi.softAPdisconnect(true);
+#if defined(FUNKMELDER_GATEWAY_WIFI)
+  WiFi.mode(WIFI_STA);
+#endif
+  ota_ap_up_ = false;
 }
 
 }  // namespace funkmelder

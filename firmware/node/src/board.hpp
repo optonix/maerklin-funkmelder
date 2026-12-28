@@ -67,7 +67,8 @@ public:
     WiFi.mode(WIFI_OFF);
     wifi_set_opmode_current(NULL_MODE);
     wifi_fpm_set_sleep_type(LIGHT_SLEEP_T);
-    if (wakeup_gpio >= 0 && wakeup_gpio <= 15) {
+    const bool armed_gpio = wakeup_gpio >= 0 && wakeup_gpio <= 15;
+    if (armed_gpio) {
       pinMode(wakeup_gpio, INPUT);
       const bool high = digitalRead(wakeup_gpio) == HIGH;
       const bool already = high == wakeup_level_high;
@@ -81,6 +82,9 @@ public:
     wifi_fpm_do_sleep(duration_ms * 1000UL);
     delay(duration_ms + 1);
     wifi_fpm_close();
+    if (armed_gpio) {
+      gpio_pin_wakeup_disable();
+    }
     clock_.noteSleep(duration_ms, before, ::millis());
   }
 
@@ -91,10 +95,14 @@ private:
 class EspNowLink final : public IRadioLink {
 public:
   bool start(uint8_t wifi_channel, bool listen) override {
+    const bool channel_changed = channel_ != wifi_channel;
     channel_ = wifi_channel;
     WiFi.persistent(false);
-    WiFi.mode(WIFI_STA);
-    WiFi.disconnect();
+    if (WiFi.getMode() != WIFI_STA) {
+      WiFi.mode(WIFI_STA);
+      WiFi.disconnect();
+    }
+    WiFi.setSleepMode(WIFI_NONE_SLEEP);
     wifi_set_channel(channel_);
     if (!ready_) {
       if (esp_now_init() != 0) {
@@ -102,9 +110,15 @@ public:
       }
       ready_ = true;
     }
-    esp_now_set_self_role(listen ? ESP_NOW_ROLE_COMBO : ESP_NOW_ROLE_CONTROLLER);
+    wifi_set_channel(channel_);
+    (void)listen;
+    esp_now_set_self_role(ESP_NOW_ROLE_COMBO);
     esp_now_register_recv_cb(&EspNowLink::onReceive);
+    esp_now_register_send_cb(&EspNowLink::onSend);
     instance_ = this;
+    if (channel_changed || !broadcast_ready_) {
+      ensureBroadcastPeer();
+    }
     return true;
   }
 
@@ -112,7 +126,11 @@ public:
     if (ready_) {
       esp_now_deinit();
       ready_ = false;
+      broadcast_ready_ = false;
+      rx_head_ = 0;
+      rx_tail_ = 0;
     }
+    send_done_ = true;
     WiFi.mode(WIFI_OFF);
   }
 
@@ -122,29 +140,52 @@ public:
     }
     uint8_t mac[6];
     std::memcpy(mac, dest.bytes, 6);
-    esp_now_del_peer(mac);
-    if (esp_now_add_peer(mac, ESP_NOW_ROLE_SLAVE, channel_, nullptr, 0) != 0) {
+    const bool broadcast = dest.bytes[0] == 0xFF && dest.bytes[1] == 0xFF &&
+                           dest.bytes[2] == 0xFF && dest.bytes[3] == 0xFF &&
+                           dest.bytes[4] == 0xFF && dest.bytes[5] == 0xFF;
+    if (!broadcast) {
+      esp_now_del_peer(mac);
+      if (esp_now_add_peer(mac, ESP_NOW_ROLE_COMBO, channel_, nullptr, 0) != 0) {
+        return false;
+      }
+    } else if (!ensureBroadcastPeer()) {
       return false;
     }
-    return esp_now_send(mac, const_cast<uint8_t*>(data), static_cast<uint8_t>(length)) == 0;
+    send_ok_ = false;
+    send_done_ = false;
+    if (esp_now_send(mac, const_cast<uint8_t*>(data), static_cast<int>(length)) != 0) {
+      send_done_ = true;
+      return false;
+    }
+    const uint32_t started = ::millis();
+    while (!send_done_ && static_cast<uint32_t>(::millis() - started) < 80) {
+      delay(1);
+    }
+    return send_done_ && send_ok_;
   }
 
   bool receive(uint8_t* buffer, std::size_t capacity, std::size_t* out_length, MacAddress* from,
                int8_t* rssi) override {
-    if (buffer == nullptr || out_length == nullptr || !pending_) {
+    if (buffer == nullptr || out_length == nullptr) {
       return false;
     }
     noInterrupts();
-    const uint8_t length = pending_len_;
-    if (length > capacity) {
+    if (rx_tail_ == rx_head_) {
       interrupts();
       return false;
     }
-    std::memcpy(buffer, rx_frame_, length);
-    if (from != nullptr) {
-      std::memcpy(from->bytes, pending_mac_, 6);
+    const uint8_t slot = rx_tail_;
+    const uint8_t length = rx_len_[slot];
+    if (length > capacity) {
+      rx_tail_ = static_cast<uint8_t>((rx_tail_ + 1) % kRxSlots);
+      interrupts();
+      return false;
     }
-    pending_ = false;
+    std::memcpy(buffer, rx_slot_[slot], length);
+    if (from != nullptr) {
+      std::memcpy(from->bytes, rx_mac_[slot], 6);
+    }
+    rx_tail_ = static_cast<uint8_t>((rx_tail_ + 1) % kRxSlots);
     interrupts();
     *out_length = length;
     if (rssi != nullptr) {
@@ -154,25 +195,54 @@ public:
   }
 
 private:
+  bool ensureBroadcastPeer() {
+    uint8_t mac[6];
+    std::memset(mac, 0xFF, sizeof(mac));
+    if (esp_now_is_peer_exist(mac)) {
+      esp_now_set_peer_channel(mac, channel_);
+      broadcast_ready_ = true;
+      return true;
+    }
+    broadcast_ready_ = esp_now_add_peer(mac, ESP_NOW_ROLE_COMBO, channel_, nullptr, 0) == 0;
+    return broadcast_ready_;
+  }
+
   static void onReceive(uint8_t* mac, uint8_t* data, uint8_t len) {
     if (instance_ == nullptr || mac == nullptr || data == nullptr || len > kAirCapacity) {
       return;
     }
     noInterrupts();
-    std::memcpy(instance_->pending_mac_, mac, 6);
-    std::memcpy(instance_->rx_frame_, data, len);
-    instance_->pending_len_ = len;
-    instance_->pending_ = true;
+    const uint8_t slot = instance_->rx_head_;
+    const uint8_t next = static_cast<uint8_t>((slot + 1) % kRxSlots);
+    if (next != instance_->rx_tail_) {
+      std::memcpy(instance_->rx_mac_[slot], mac, 6);
+      std::memcpy(instance_->rx_slot_[slot], data, len);
+      instance_->rx_len_[slot] = len;
+      instance_->rx_head_ = next;
+    }
     interrupts();
   }
 
+  static void onSend(uint8_t*, uint8_t status) {
+    if (instance_ == nullptr) {
+      return;
+    }
+    instance_->send_ok_ = status == 0;
+    instance_->send_done_ = true;
+  }
+
+  static constexpr uint8_t kRxSlots = 4;
   static EspNowLink* instance_;
   uint8_t channel_ = kDefaultWifiChannel;
   bool ready_ = false;
-  volatile bool pending_ = false;
-  volatile uint8_t pending_len_ = 0;
-  uint8_t rx_frame_[kAirCapacity]{};
-  uint8_t pending_mac_[6]{};
+  bool broadcast_ready_ = false;
+  volatile uint8_t rx_head_ = 0;
+  volatile uint8_t rx_tail_ = 0;
+  volatile uint8_t rx_len_[kRxSlots]{};
+  volatile bool send_done_ = true;
+  volatile bool send_ok_ = false;
+  uint8_t rx_slot_[kRxSlots][kAirCapacity]{};
+  uint8_t rx_mac_[kRxSlots][6]{};
 };
 
 class NodeStore final : public IConfigStore {

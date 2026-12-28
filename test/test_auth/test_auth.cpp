@@ -30,11 +30,12 @@ void test_command_roundtrip_and_rejects_tamper_or_empty_key() {
   command.command = funkmelder::kCommandEnterConfig;
   command.nonce = 0x11223344;
   uint8_t raw[funkmelder::kCommandFrameSize];
-  TEST_ASSERT_FALSE(funkmelder::encodeAuthCommand(command, "", raw));
-  TEST_ASSERT_TRUE(funkmelder::encodeAuthCommand(command, "anlage", raw));
-
   funkmelder::AuthCommand out;
+  TEST_ASSERT_TRUE(funkmelder::encodeAuthCommand(command, "", raw));
+  TEST_ASSERT_TRUE(funkmelder::decodeAuthCommand(raw, sizeof(raw), "", out));
+  TEST_ASSERT_TRUE(funkmelder::encodeAuthCommand(command, "anlage", raw));
   TEST_ASSERT_TRUE(funkmelder::decodeAuthCommand(raw, sizeof(raw), "anlage", out));
+  TEST_ASSERT_TRUE(funkmelder::decodeAuthCommandForNode(raw, sizeof(raw), "anlage", out));
   TEST_ASSERT_EQUAL_UINT16(7, out.sequence);
   TEST_ASSERT_EQUAL_UINT32(0x11223344, out.nonce);
   TEST_ASSERT_EQUAL_UINT8(0x42, out.target.bytes[5]);

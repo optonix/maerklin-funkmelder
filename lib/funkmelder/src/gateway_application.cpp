@@ -90,6 +90,7 @@ void GatewayApplication::poll() {
       NodeRecord* known = registry_.findMutable(frame.node_id);
       if (known != nullptr && frame.info_text[0] != '\0') {
         std::snprintf(known->fw_version, sizeof(known->fw_version), "%s", frame.info_text);
+        firmware_.noteNodeVersion(frame.node_id, known->fw_version, clock_.millis());
       }
       continue;
     }
@@ -105,6 +106,14 @@ void GatewayApplication::poll() {
         if (encodeFrame(beacon, bytes)) {
           radio_.send(frame.node_id, bytes, kFrameSize);
         }
+      }
+      if (firmware_.wantsUpdate(frame.node_id)) {
+        RadioOrder order;
+        order.used = true;
+        order.mac = frame.node_id;
+        order.command = kCommandUpdateFirmware;
+        sendOrder(order, frame.sequence, clock_.millis());
+        firmware_.noteCommandSent(frame.node_id, clock_.millis());
       }
       continue;
     }
@@ -131,6 +140,7 @@ void GatewayApplication::poll() {
     udp_.sendTo(outbound.ipv4, outbound.port, outbound.data, outbound.length);
   }
   persist();
+  firmware_.poll(clock_.millis());
 }
 
 bool GatewayApplication::assignNode(const MacAddress& mac, uint16_t base_address,
@@ -218,7 +228,7 @@ void GatewayApplication::fillBeacon(DecodedFrame& beacon, uint16_t sequence) con
 
 bool GatewayApplication::enqueueOrder(const MacAddress& node, uint8_t command, uint8_t argument,
                                       uint32_t now_ms) {
-  if (config_.secret[0] == '\0' || node.isZero()) {
+  if (node.isZero()) {
     return false;
   }
   RadioOrder* slot = nullptr;
@@ -242,7 +252,8 @@ bool GatewayApplication::enqueueOrder(const MacAddress& node, uint8_t command, u
   return true;
 }
 
-bool GatewayApplication::sendOrder(const RadioOrder& order, uint16_t sequence, uint32_t nonce) {
+bool GatewayApplication::sendOrderWithSecret(const RadioOrder& order, uint16_t sequence,
+                                             uint32_t nonce, const char* secret) {
   AuthCommand command;
   command.target = order.mac;
   command.sequence = sequence;
@@ -250,13 +261,31 @@ bool GatewayApplication::sendOrder(const RadioOrder& order, uint16_t sequence, u
   command.argument = order.argument;
   command.nonce = nonce;
   uint8_t bytes[kCommandFrameSize];
-  if (!encodeAuthCommand(command, config_.secret, bytes)) {
+  if (!encodeAuthCommand(command, secret, bytes)) {
     return false;
   }
   return radio_.send(order.mac, bytes, kCommandFrameSize);
 }
 
+bool GatewayApplication::sendOrder(const RadioOrder& order, uint16_t sequence, uint32_t nonce) {
+  const bool primary = sendOrderWithSecret(order, sequence, nonce, config_.secret);
+  if (config_.secret[0] != '\0' && std::strcmp(config_.secret, kDefaultCommandSecret) != 0) {
+    sendOrderWithSecret(order, sequence, nonce, kDefaultCommandSecret);
+  }
+  return primary;
+}
+
 bool GatewayApplication::replyToNode(const MacAddress& node, uint16_t sequence, uint32_t now_ms) {
+  if (firmware_.wantsUpdate(node)) {
+    RadioOrder update;
+    update.used = true;
+    update.mac = node;
+    update.command = kCommandUpdateFirmware;
+    if (sendOrder(update, sequence, now_ms)) {
+      firmware_.noteCommandSent(node, now_ms);
+      return true;
+    }
+  }
   for (RadioOrder& order : orders_) {
     if (!order.used || !(order.mac == node)) {
       continue;
@@ -282,6 +311,14 @@ bool GatewayApplication::replyToNode(const MacAddress& node, uint16_t sequence, 
   return radio_.send(node, bytes, kFrameSize);
 }
 
+bool GatewayApplication::requestNodeUpdate(const MacAddress& mac) {
+  return firmware_.enqueue(mac, clock_.millis());
+}
+
+std::size_t GatewayApplication::requestFleetUpdate() {
+  return firmware_.enqueueOutdated(registry_, clock_.millis());
+}
+
 bool GatewayApplication::requestConfigMode(const MacAddress& node) {
   const uint32_t now = clock_.millis();
   if (!enqueueOrder(node, kCommandEnterConfig, 0, now)) {
@@ -297,7 +334,7 @@ bool GatewayApplication::requestConfigMode(const MacAddress& node) {
 }
 
 bool GatewayApplication::setNodeChannels(const MacAddress& mac, uint8_t count) {
-  if (config_.secret[0] == '\0' || !validInputCount(count)) {
+  if (!validInputCount(count)) {
     return false;
   }
   const NodeRecord* existing = registry_.find(mac);
@@ -387,15 +424,25 @@ bool GatewayApplication::adopt(const MacAddress& mac) {
   if (found == nullptr || registry_.find(mac) != nullptr) {
     return false;
   }
+  const Candidate adopted = *found;
   const uint16_t base = registry_.findFreeBase(1);
   if (base == 0 || !assignNode(mac, base, 1, nullptr)) {
     return false;
+  }
+  NodeRecord* node = registry_.findMutable(mac);
+  if (node != nullptr) {
+    const uint32_t seen = adopted.seen_ms == 0 ? clock_.millis() : adopted.seen_ms;
+    node->learned_ms = clock_.millis() == 0 ? 1 : clock_.millis();
+    node->last_seen_ms = seen;
+    node->last_rssi = adopted.rssi;
+    node->last_wifi_channel = adopted.channel;
   }
   for (Candidate& item : candidates_) {
     if (item.mac == mac) {
       item = Candidate{};
     }
   }
+  persist();
   return true;
 }
 

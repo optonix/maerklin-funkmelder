@@ -102,14 +102,16 @@ den Kanal des Routers zu nennen. Deshalb gibt es die Ack- und Beacon-Rahmen.
 | --- | --- |
 | 4 | Ziel-MAC des Knotens |
 | 10 | Sequenz |
-| 12 | Befehl: `1` Portal, `2` Kanalzahl setzen |
+| 12 | Befehl: `1` Portal, `2` Kanalzahl setzen, `3` Firmware vom Gateway holen |
 | 13 | Argument, bei Befehl 2 die neue Kanalzahl 1…4 |
 | 14 | Nonce, Millisekunden des Gateways |
 | 18 | 16 Byte HMAC |
 | 46 | CRC |
 
 Der Schlüssel ist das Installationsgeheimnis (NVS am Gateway, `secret=` am
-Knoten). Ein leerer Schlüssel signiert nichts und prüft nichts. Ein unsigniertes
+Knoten). Fehlt der Schlüssel am Knoten, gilt der Standard `funkmelder`. Das
+Gateway schickt denselben Befehl dann zusätzlich mit diesem Standard, damit ein
+nur per Lernen gefundener Melder Fernkonfiguration und Flotten-OTA annehmen kann. Ein unsigniertes
 `EnterConfig` (Typ 3) wird vom Knoten ignoriert. Der Befehl geht sofort los und
 wird erneut als Antwort auf den nächsten Heartbeat, die nächste Belegung oder
 einen Probe desselben Knotens gesendet, höchstens 3 Minuten lang.

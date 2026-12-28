@@ -29,6 +29,10 @@ Danach braucht auch das Ändern des Kennworts einen gültigen Token.
 | `POST /api/password` | Admin-Kennwort setzen oder ändern |
 | `POST /api/reboot` | Neustart |
 | `POST /api/ota` | Gateway-`.bin` als Datei `firmware`, Fortschritt im Browser |
+| `GET /api/firmware` | Gateway-Version, Zielversion, Knotenstatus der Flotte |
+| `POST /api/firmware/node` | Knoten-`.bin` nach LittleFS, Query `version` |
+| `POST /api/firmware/update` | `mac` oder `all=1`, reiht nacheinander ein |
+| `GET /firmware/node.bin` | Abbild für den Melder während eines Updates |
 
 Die Sicherung hat die Form
 

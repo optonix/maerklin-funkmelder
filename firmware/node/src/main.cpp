@@ -1,3 +1,4 @@
+#include "ota.hpp"
 #include "portal.hpp"
 #include "version.hpp"
 
@@ -60,6 +61,11 @@ void loop() {
   if (g_app == nullptr) {
     return;
   }
+  if (g_app->otaRequested()) {
+    funkmelder::NodeConfig config = g_app->controller().config();
+    funkmelder::runNodeOta(config);
+    g_app->clearOtaRequest();
+  }
   if (g_app->configRequested()) {
     funkmelder::NodeConfig config = g_app->controller().config();
     funkmelder::runConfigPortal(config, g_store, g_app->configTimeoutMs());
@@ -74,5 +80,10 @@ void loop() {
   const funkmelder::NodeStep step = g_app->poll();
   if (step == funkmelder::NodeStep::Listening) {
     delay(2);
+  }
+  if (step == funkmelder::NodeStep::Ota) {
+    funkmelder::NodeConfig config = g_app->controller().config();
+    funkmelder::runNodeOta(config);
+    g_app->clearOtaRequest();
   }
 }
