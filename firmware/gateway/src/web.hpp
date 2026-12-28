@@ -46,6 +46,8 @@ private:
   void handleNodeImageUpload();
   void handleNodeImageDone();
   void handleFirmwareUpdate();
+  void handleGatewayGithub();
+  void handleNodeGithub();
   void handleNodeImageDownload();
   void syncOtaAccessPoint();
   void drainRadioEvents();
