@@ -87,8 +87,8 @@ bool formatLogEntryLine(const EventLogEntry& entry, bool first, char* line, std:
   return n > 0 && static_cast<std::size_t>(n) < cap;
 }
 
-bool writeLogsJsonBody(const EventLog& log, uint32_t now_ms, const EventLogEntry* entries,
-                       std::size_t entry_count, std::size_t skip_oldest, char* out, std::size_t cap,
+bool writeLogsJsonBody(const EventLog& log, uint32_t now_ms, const uint16_t* match_indices,
+                       std::size_t match_count, std::size_t skip_oldest, char* out, std::size_t cap,
                        std::size_t& used) {
   used = 0;
   char chunk[192];
@@ -102,17 +102,19 @@ bool writeLogsJsonBody(const EventLog& log, uint32_t now_ms, const EventLogEntry
   if (!append(out, cap, used, chunk)) {
     return false;
   }
-  bool first = true;
   char line[256];
-  const std::size_t start = skip_oldest < entry_count ? skip_oldest : entry_count;
-  for (std::size_t i = start; i < entry_count; ++i) {
-    if (!formatLogEntryLine(entries[i], first, line, sizeof(line))) {
+  EventLogEntry entry;
+  const std::size_t start = skip_oldest < match_count ? skip_oldest : match_count;
+  for (std::size_t i = start; i < match_count; ++i) {
+    if (!log.entryAt(match_indices[i], entry)) {
+      return false;
+    }
+    if (!formatLogEntryLine(entry, i == start, line, sizeof(line))) {
       return false;
     }
     if (!append(out, cap, used, line)) {
       return false;
     }
-    first = false;
   }
   if (!append(out, cap, used, "]}")) {
     return false;
@@ -251,7 +253,7 @@ std::size_t writeLogsJson(const EventLog& log, const NodeRegistry* registry, con
     return 0;
   }
   const char* search = query.search[0] != '\0' ? query.search : nullptr;
-  EventLogEntry matched[EventLog::kCapacity];
+  uint16_t match_indices[EventLog::kCapacity];
   std::size_t match_count = 0;
   for (std::size_t i = 0; i < log.count() && match_count < EventLog::kCapacity; ++i) {
     EventLogEntry entry;
@@ -261,13 +263,13 @@ std::size_t writeLogsJson(const EventLog& log, const NodeRegistry* registry, con
     if (!entryMatches(registry, entry, query, search)) {
       continue;
     }
-    matched[match_count++] = entry;
+    match_indices[match_count++] = static_cast<uint16_t>(i);
   }
 
   std::size_t skip = 0;
   std::size_t used = 0;
   while (skip <= match_count) {
-    if (writeLogsJsonBody(log, now_ms, matched, match_count, skip, out, cap, used)) {
+    if (writeLogsJsonBody(log, now_ms, match_indices, match_count, skip, out, cap, used)) {
       return used;
     }
     if (match_count == 0 || skip >= match_count) {
@@ -275,7 +277,7 @@ std::size_t writeLogsJson(const EventLog& log, const NodeRegistry* registry, con
     }
     ++skip;
   }
-  if (writeLogsJsonBody(log, now_ms, matched, 0, 0, out, cap, used)) {
+  if (writeLogsJsonBody(log, now_ms, match_indices, 0, 0, out, cap, used)) {
     return used;
   }
   return 0;
