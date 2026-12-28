@@ -47,6 +47,8 @@ public:
   }
 
   void noteDataSent(uint16_t sequence, uint32_t now_ms);
+  // ESP-NOW MAC-ACK failure or send rejection while locked — same as a missed air ack.
+  void noteSendFailed(uint32_t now_ms);
   // Matching ack for the outstanding data frame. Locks `channel` (1..13).
   bool noteAck(uint16_t sequence, uint8_t channel, uint32_t now_ms);
   // Beacon or probe reply. Locks during a scan. While waiting for an ack it

@@ -37,7 +37,21 @@ public:
     return true;
   }
   void stop() override { listening_ = false; }
-  bool send(const funkmelder::MacAddress&, const uint8_t* data, std::size_t length) override {
+  bool send(const funkmelder::MacAddress& dest, const uint8_t* data, std::size_t length) override {
+    const bool broadcast = dest.bytes[0] == 0xFF && dest.bytes[1] == 0xFF &&
+                           dest.bytes[2] == 0xFF && dest.bytes[3] == 0xFF &&
+                           dest.bytes[4] == 0xFF && dest.bytes[5] == 0xFF;
+    funkmelder::DecodedFrame type_probe;
+    if (data != nullptr && funkmelder::decodeFrame(data, length, type_probe) &&
+        type_probe.type == funkmelder::PacketType::Probe) {
+      last_.assign(data, data + length);
+      ++sends_;
+      ++probe_sends_;
+      return true;
+    }
+    if (fail_unicast_ && !broadcast) {
+      return false;
+    }
     if (fail_) {
       return false;
     }
@@ -80,7 +94,9 @@ public:
   std::vector<uint8_t> inbox_;
   funkmelder::MacAddress from_{};
   int sends_ = 0;
+  int probe_sends_ = 0;
   bool fail_ = false;
+  bool fail_unicast_ = false;
   bool listening_ = false;
   FakeClock* clock_ = nullptr;
   uint32_t start_delay_ms_ = 0;
@@ -284,6 +300,45 @@ void test_default_secret_accepts_update_command() {
   TEST_ASSERT_TRUE(env.app.otaRequested());
 }
 
+void test_failed_unicast_send_starts_channel_scan_probes() {
+  funkmelder::NodeConfig cfg = testConfig();
+  cfg.wifi_channel = 6;
+  cfg.sample_period_ms = 5;
+  cfg.heartbeat_ms = 5000;
+  cfg.rx_window_ms = 0;
+  Env env(cfg, selfMac());
+  TEST_ASSERT_TRUE(env.pump(80, 2));
+  for (int i = 0; i < 50; ++i) {
+    env.app.poll();
+    env.clock.advance(30);
+  }
+  TEST_ASSERT_EQUAL_UINT8(6, env.app.channelAgent().channel());
+  TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(funkmelder::ChannelMode::Locked),
+                          static_cast<uint8_t>(env.app.channelAgent().mode()));
+
+  env.inputs.levels_[0] = false;
+  env.radio.fail_unicast_ = true;
+  bool left_lock = false;
+  for (int i = 0; i < 120; ++i) {
+    env.app.poll();
+    const auto mode = env.app.channelAgent().mode();
+    if (mode != funkmelder::ChannelMode::Locked) {
+      left_lock = true;
+    }
+    if (env.radio.probe_sends_ >= 1) {
+      break;
+    }
+    env.clock.advance(5);
+  }
+  TEST_ASSERT_TRUE(left_lock);
+  TEST_ASSERT_GREATER_OR_EQUAL(1, env.radio.probe_sends_);
+  funkmelder::DecodedFrame probe;
+  TEST_ASSERT_TRUE(
+      funkmelder::decodeFrame(env.radio.last_.data(), env.radio.last_.size(), probe));
+  TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(funkmelder::PacketType::Probe),
+                          static_cast<uint8_t>(probe.type));
+}
+
 void test_signed_command_during_listen_opens_portal() {
   funkmelder::NodeConfig cfg = testConfig();
   std::snprintf(cfg.secret, sizeof(cfg.secret), "anlage");
@@ -313,6 +368,7 @@ int runTests() {
   RUN_TEST(test_unconfigured_node_discovers_gateway_before_portal);
   RUN_TEST(test_delayed_beacon_still_locks_after_radio_start);
   RUN_TEST(test_default_secret_accepts_update_command);
+  RUN_TEST(test_failed_unicast_send_starts_channel_scan_probes);
   RUN_TEST(test_signed_command_during_listen_opens_portal);
   return UNITY_END();
 }

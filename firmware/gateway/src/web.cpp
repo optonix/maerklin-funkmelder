@@ -4,6 +4,7 @@
 #include "github_fetch.hpp"
 #include "funkmelder/github_release.hpp"
 #include "funkmelder/log_api.hpp"
+#include "funkmelder/ota_progress.hpp"
 #include "funkmelder/status_api.hpp"
 #include "ui_gz.hpp"
 #include "version.hpp"
@@ -386,7 +387,16 @@ void StatusSite::handleOta() {
     return;
   }
   const bool ok = !Update.hasError();
-  server_.send(ok ? 200 : 500, "text/plain; charset=utf-8", ok ? "ok" : "Update fehlgeschlagen");
+  if (!ok) {
+    char line[80];
+    std::snprintf(line, sizeof(line), "Gateway-OTA Upload: %s", Update.errorString());
+    log_.add(millis(), LogSource::Gateway, nullptr, LogCategory::Firmware, LogLevel::Error,
+             line);
+  } else {
+    log_.add(millis(), LogSource::Gateway, nullptr, LogCategory::Firmware, LogLevel::Info,
+             "Gateway-OTA Upload abgeschlossen, Neustart");
+  }
+  server_.send(ok ? 200 : 500, "text/plain; charset=utf-8", ok ? "ok" : Update.errorString());
   if (ok) {
     delay(200);
     ESP.restart();
@@ -487,6 +497,21 @@ void StatusSite::handleFirmwareUpdate() {
   server_.send(200, "text/plain; charset=utf-8", "ok");
 }
 
+void StatusSite::beginOtaProgressStream() {
+  server_.setContentLength(CONTENT_LENGTH_UNKNOWN);
+  server_.sendHeader("Cache-Control", "no-cache");
+  server_.send(200, "application/x-ndjson", "");
+}
+
+void StatusSite::emitOtaProgress(const char* line) {
+  if (line != nullptr && line[0] != '\0') {
+    server_.sendContent(line);
+    server_.sendContent("\n");
+  }
+}
+
+void StatusSite::endOtaProgressStream() { server_.sendContent(""); }
+
 void StatusSite::handleGatewayGithub() {
   const String url = server_.arg("url");
 #if defined(FUNKMELDER_GATEWAY_WIFI)
@@ -499,17 +524,21 @@ void StatusSite::handleGatewayGithub() {
     sendJson(400, "{\"error\":\"url\"}");
     return;
   }
+  beginOtaProgressStream();
   char error[96]{};
+  char version[24]{};
   const uint32_t now = millis();
-  if (!downloadGatewayOtaFromGithub(url.c_str(), log_, now, error, sizeof(error))) {
-    char body[128];
-    std::snprintf(body, sizeof(body), "{\"error\":\"%s\"}", error);
-    sendJson(500, body);
-    return;
+  const bool ok =
+      downloadGatewayOtaFromGithub(url.c_str(), log_, now,
+                                   [](void* ctx, const char* line) {
+                                     static_cast<StatusSite*>(ctx)->emitOtaProgress(line);
+                                   },
+                                   this, error, sizeof(error), version, sizeof(version));
+  endOtaProgressStream();
+  if (ok) {
+    delay(200);
+    ESP.restart();
   }
-  sendJson(200, "{\"ok\":true}");
-  delay(200);
-  ESP.restart();
 }
 
 void StatusSite::handleNodeGithub() {
@@ -520,18 +549,20 @@ void StatusSite::handleNodeGithub() {
     sendJson(400, "{\"error\":\"url\"}");
     return;
   }
+  beginOtaProgressStream();
   char error[96]{};
   const uint32_t now = millis();
   const char* ver = version.length() > 0 ? version.c_str() : "unknown";
-  if (!downloadNodeImageFromGithub(url.c_str(), ver, log_, now, error, sizeof(error))) {
-    char body[128];
-    std::snprintf(body, sizeof(body), "{\"error\":\"%s\"}", error);
-    sendJson(500, body);
+  const bool ok = downloadNodeImageFromGithub(
+      url.c_str(), ver, log_, now,
+      [](void* ctx, const char* line) { static_cast<StatusSite*>(ctx)->emitOtaProgress(line); },
+      this, error, sizeof(error));
+  endOtaProgressStream();
+  if (!ok) {
     return;
   }
   app_.firmwareQueue().setTargetVersion(ver);
   app_.firmwareQueue().setImageReady(true);
-  sendJson(200, "{\"ok\":true}");
 }
 
 void StatusSite::handleNodeImageDownload() {
