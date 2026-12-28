@@ -24,7 +24,7 @@
 namespace funkmelder {
 namespace {
 
-constexpr std::size_t kJsonCap = 20480;
+constexpr std::size_t kJsonCap = 24576;
 
 }  // namespace
 
@@ -176,7 +176,11 @@ std::size_t StatusSite::fillSnapshot(char* out, std::size_t cap) {
 
 void StatusSite::serveUi() {
   server_.sendHeader("Content-Encoding", "gzip");
-  server_.sendHeader("Cache-Control", "no-cache");
+  server_.sendHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+  server_.sendHeader("Pragma", "no-cache");
+  char etag[48];
+  std::snprintf(etag, sizeof(etag), "\"%s\"", FW_VERSION);
+  server_.sendHeader("ETag", etag);
   server_.send_P(200, "text/html; charset=utf-8", reinterpret_cast<const char*>(kUiGzip),
                  kUiGzipSize);
 }

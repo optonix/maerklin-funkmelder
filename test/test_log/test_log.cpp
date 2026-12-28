@@ -5,6 +5,7 @@
 #include "funkmelder/log_api.hpp"
 #include "funkmelder/protocol.hpp"
 
+#include <cstdio>
 #include <cstring>
 
 namespace {
@@ -60,6 +61,46 @@ void test_air_rx_queue_drops_overflow() {
     ++received;
   }
   TEST_ASSERT_EQUAL_INT(8, received);
+}
+
+void test_log_json_truncates_to_newest_in_tight_buffer() {
+  funkmelder::EventLog log;
+  log.setMode(funkmelder::LogMode::Verbose);
+  for (unsigned i = 1; i <= funkmelder::EventLog::kCapacity; ++i) {
+    char msg[48];
+    std::snprintf(msg, sizeof(msg), "verbose entry %u padding", i);
+    log.add(i * 10, funkmelder::LogSource::Gateway, nullptr, funkmelder::LogCategory::System,
+            funkmelder::LogLevel::Info, msg);
+  }
+  TEST_ASSERT_EQUAL_UINT32(funkmelder::EventLog::kCapacity, log.count());
+  char out[2200];
+  funkmelder::LogQuery query;
+  const std::size_t n =
+      funkmelder::writeLogsJson(log, nullptr, query, 1000, out, sizeof(out));
+  TEST_ASSERT_GREATER_THAN(0, n);
+  TEST_ASSERT_EQUAL_UINT8('}', out[n - 1]);
+  TEST_ASSERT_NOT_NULL(strstr(out, "\"entries\":["));
+  TEST_ASSERT_NOT_NULL(strstr(out, "\"latest_seq\":140"));
+  TEST_ASSERT_NULL(strstr(out, "\"message\":\"verbose entry 6 padding\""));
+  TEST_ASSERT_NOT_NULL(strstr(out, "\"message\":\"verbose entry 140 padding\""));
+  unsigned entry_count = 0;
+  const char* marker = "\"message\":\"verbose entry ";
+  for (const char* hit = out; (hit = strstr(hit, marker)) != nullptr; hit += std::strlen(marker)) {
+    ++entry_count;
+  }
+  TEST_ASSERT_GREATER_THAN(10, entry_count);
+  TEST_ASSERT_LESS_THAN(static_cast<int>(funkmelder::EventLog::kCapacity), entry_count);
+
+  char full[65536];
+  const std::size_t n_full =
+      funkmelder::writeLogsJson(log, nullptr, query, 1000, full, sizeof(full));
+  TEST_ASSERT_GREATER_THAN(0, n_full);
+  unsigned full_count = 0;
+  for (const char* hit = full; (hit = strstr(hit, marker)) != nullptr;
+       hit += std::strlen(marker)) {
+    ++full_count;
+  }
+  TEST_ASSERT_EQUAL(static_cast<int>(funkmelder::EventLog::kCapacity), static_cast<int>(full_count));
 }
 
 void test_log_json_escape() {
@@ -129,6 +170,7 @@ int main(int, char**) {
   RUN_TEST(test_event_log_compacts_espnow);
   RUN_TEST(test_event_log_verbose_and_overflow);
   RUN_TEST(test_air_rx_queue_drops_overflow);
+  RUN_TEST(test_log_json_truncates_to_newest_in_tight_buffer);
   RUN_TEST(test_log_json_escape);
   RUN_TEST(test_parse_log_config_form_urlencoded);
   RUN_TEST(test_parse_log_config_json_body);

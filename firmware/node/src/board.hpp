@@ -143,11 +143,10 @@ public:
     const bool broadcast = dest.bytes[0] == 0xFF && dest.bytes[1] == 0xFF &&
                            dest.bytes[2] == 0xFF && dest.bytes[3] == 0xFF &&
                            dest.bytes[4] == 0xFF && dest.bytes[5] == 0xFF;
+    wifi_set_channel(channel_);
     if (!broadcast) {
-      if (!esp_now_is_peer_exist(mac)) {
-        if (esp_now_add_peer(mac, ESP_NOW_ROLE_COMBO, channel_, nullptr, 0) != 0) {
-          return false;
-        }
+      if (!ensureUnicastPeer(const_cast<uint8_t*>(mac))) {
+        return false;
       }
     } else if (!ensureBroadcastPeer()) {
       return false;
@@ -206,6 +205,14 @@ private:
     }
     broadcast_ready_ = esp_now_add_peer(mac, ESP_NOW_ROLE_COMBO, channel_, nullptr, 0) == 0;
     return broadcast_ready_;
+  }
+
+  bool ensureUnicastPeer(uint8_t* mac) {
+    if (esp_now_is_peer_exist(mac)) {
+      esp_now_set_peer_channel(mac, channel_);
+      return true;
+    }
+    return esp_now_add_peer(mac, ESP_NOW_ROLE_COMBO, channel_, nullptr, 0) == 0;
   }
 
   static void onReceive(uint8_t* mac, uint8_t* data, uint8_t len) {
