@@ -12,29 +12,76 @@
 namespace funkmelder {
 namespace {
 
-void jsonEscape(const char* in, char* out, std::size_t cap) {
+bool jsonEscape(const char* in, char* out, std::size_t cap) {
   if (out == nullptr || cap == 0) {
-    return;
+    return false;
   }
   std::size_t w = 0;
   if (in == nullptr) {
     out[0] = '\0';
-    return;
+    return true;
   }
-  for (std::size_t i = 0; in[i] != '\0' && w + 2 < cap; ++i) {
-    const char c = in[i];
-    if (c == '"' || c == '\\') {
-      if (w + 3 >= cap) {
-        break;
-      }
-      out[w++] = '\\';
+  for (std::size_t i = 0; in[i] != '\0'; ++i) {
+    const unsigned char c = static_cast<unsigned char>(in[i]);
+    const char* seq = nullptr;
+    if (c == '"') {
+      seq = "\\\"";
+    } else if (c == '\\') {
+      seq = "\\\\";
+    } else if (c == '\n') {
+      seq = "\\n";
+    } else if (c == '\r') {
+      seq = "\\r";
+    } else if (c == '\t') {
+      seq = "\\t";
     }
-    if (static_cast<unsigned char>(c) < 32) {
+    if (seq != nullptr) {
+      const std::size_t n = std::strlen(seq);
+      if (w + n >= cap) {
+        out[0] = '\0';
+        return false;
+      }
+      std::memcpy(out + w, seq, n);
+      w += n;
       continue;
     }
-    out[w++] = c;
+    if (c < 32) {
+      continue;
+    }
+    if (w + 1 >= cap) {
+      out[0] = '\0';
+      return false;
+    }
+    out[w++] = static_cast<char>(c);
   }
   out[w] = '\0';
+  return true;
+}
+
+bool appendRaw(char* out, std::size_t cap, std::size_t& used, const char* text) {
+  if (out == nullptr || text == nullptr || used >= cap) {
+    return false;
+  }
+  const std::size_t n = std::strlen(text);
+  if (used + n >= cap) {
+    return false;
+  }
+  std::memcpy(out + used, text, n);
+  used += n;
+  out[used] = '\0';
+  return true;
+}
+
+bool appendEscaped(char* out, std::size_t cap, std::size_t& used, const char* text) {
+  char escaped[160];
+  if (!jsonEscape(text, escaped, sizeof(escaped))) {
+    return false;
+  }
+  return appendRaw(out, cap, used, escaped);
+}
+
+bool snprintfFits(int n, std::size_t cap) {
+  return n >= 0 && static_cast<std::size_t>(n) < cap;
 }
 
 const char* findToken(const char* p, const char* key) {
@@ -174,6 +221,55 @@ bool parseMacField(const char* p, MacAddress& mac) {
   return parseMac(buf, mac);
 }
 
+bool writeNodeArray(const NodeRegistry& registry, uint8_t gateway_channel, uint32_t now_ms,
+                    char* out, std::size_t cap, std::size_t& used) {
+  if (!appendRaw(out, cap, used, "[")) {
+    return false;
+  }
+  bool first = true;
+  for (std::size_t i = 0; i < kMaxNodes; ++i) {
+    const NodeRecord* node = registry.at(i);
+    if (node == nullptr || !node->used) {
+      continue;
+    }
+    char mac[18];
+    formatMac(node->mac, mac, sizeof(mac));
+    const uint32_t age =
+        node->last_seen_ms == 0 ? 0 : static_cast<uint32_t>(now_ms - node->last_seen_ms);
+    const int mismatch = node->last_wifi_channel != 0 && node->last_wifi_channel != gateway_channel;
+    char name[48];
+    char note[64];
+    char fw[24];
+    if (!jsonEscape(node->name, name, sizeof(name)) ||
+        !jsonEscape(node->note, note, sizeof(note)) ||
+        !jsonEscape(node->fw_version, fw, sizeof(fw))) {
+      return false;
+    }
+    const NodeHealth health = nodeHealth(*node, now_ms);
+    const char* health_name = health == NodeHealth::Ok     ? "ok"
+                              : health == NodeHealth::Gaps ? "gaps"
+                                                           : "stale";
+    const uint32_t learned_age =
+        node->learned_ms == 0 ? 0 : static_cast<uint32_t>(now_ms - node->learned_ms);
+    char item[420];
+    const int n = std::snprintf(
+        item, sizeof(item),
+        "%s{\"mac\":\"%s\",\"name\":\"%s\",\"note\":\"%s\",\"fw\":\"%s\",\"base\":%u,\"channels\":%"
+        "u,"
+        "\"mask\":%u,\"rssi\":%d,\"gaps\":%u,\"vcc_mv\":%u,\"wifi_channel\":%u,"
+        "\"channel_mismatch\":%s,\"age_ms\":%lu,\"learned_age_ms\":%lu,\"health\":\"%s\"}",
+        first ? "" : ",", mac, name, note, fw, node->base_address, node->channel_count,
+        node->last_mask, node->last_rssi, node->gap_count, node->vcc_mv, node->last_wifi_channel,
+        mismatch ? "true" : "false", static_cast<unsigned long>(age),
+        static_cast<unsigned long>(node->learned_ms == 0 ? 0 : learned_age), health_name);
+    if (!snprintfFits(n, sizeof(item)) || !appendRaw(out, cap, used, item)) {
+      return false;
+    }
+    first = false;
+  }
+  return appendRaw(out, cap, used, "]");
+}
+
 }  // namespace
 
 bool parseAssignment(const char* body, NodeAssignment& out) {
@@ -227,58 +323,17 @@ std::size_t writeNodesJson(const NodeRegistry& registry, uint8_t gateway_channel
   if (out == nullptr || cap < 32) {
     return 0;
   }
-  int used = std::snprintf(out, cap, "{\"gateway_channel\":%u,\"nodes\":[", gateway_channel);
-  if (used < 0 || static_cast<std::size_t>(used) >= cap) {
+  out[0] = '\0';
+  std::size_t used = 0;
+  char header[48];
+  const int n =
+      std::snprintf(header, sizeof(header), "{\"gateway_channel\":%u,\"nodes\":", gateway_channel);
+  if (!snprintfFits(n, sizeof(header)) || !appendRaw(out, cap, used, header) ||
+      !writeNodeArray(registry, gateway_channel, now_ms, out, cap, used) ||
+      !appendRaw(out, cap, used, "}")) {
     return 0;
   }
-  bool first = true;
-  for (std::size_t i = 0; i < kMaxNodes; ++i) {
-    const NodeRecord* node = registry.at(i);
-    if (node == nullptr || !node->used) {
-      continue;
-    }
-    char mac[18];
-    formatMac(node->mac, mac, sizeof(mac));
-    const uint32_t age =
-        node->last_seen_ms == 0 ? 0 : static_cast<uint32_t>(now_ms - node->last_seen_ms);
-    const int mismatch = node->last_wifi_channel != 0 && node->last_wifi_channel != gateway_channel;
-    char name[48];
-    char note[64];
-    char fw[24];
-    jsonEscape(node->name, name, sizeof(name));
-    jsonEscape(node->note, note, sizeof(note));
-    jsonEscape(node->fw_version, fw, sizeof(fw));
-    const NodeHealth health = nodeHealth(*node, now_ms);
-    const char* health_name = health == NodeHealth::Ok     ? "ok"
-                              : health == NodeHealth::Gaps ? "gaps"
-                                                           : "stale";
-    const uint32_t learned_age =
-        node->learned_ms == 0 ? 0 : static_cast<uint32_t>(now_ms - node->learned_ms);
-    char item[420];
-    const int n = std::snprintf(
-        item, sizeof(item),
-        "%s{\"mac\":\"%s\",\"name\":\"%s\",\"note\":\"%s\",\"fw\":\"%s\",\"base\":%u,\"channels\":%"
-        "u,"
-        "\"mask\":%u,\"rssi\":%d,\"gaps\":%u,\"vcc_mv\":%u,\"wifi_channel\":%u,"
-        "\"channel_mismatch\":%s,\"age_ms\":%lu,\"learned_age_ms\":%lu,\"health\":\"%s\"}",
-        first ? "" : ",", mac, name, note, fw, node->base_address, node->channel_count,
-        node->last_mask, node->last_rssi, node->gap_count, node->vcc_mv, node->last_wifi_channel,
-        mismatch ? "true" : "false", static_cast<unsigned long>(age),
-        static_cast<unsigned long>(node->learned_ms == 0 ? 0 : learned_age), health_name);
-    if (n < 0 || static_cast<std::size_t>(used) + static_cast<std::size_t>(n) + 3 >= cap) {
-      return 0;
-    }
-    std::memcpy(out + used, item, static_cast<std::size_t>(n));
-    used += n;
-    first = false;
-  }
-  if (static_cast<std::size_t>(used) + 3 >= cap) {
-    return 0;
-  }
-  out[used++] = ']';
-  out[used++] = '}';
-  out[used] = '\0';
-  return static_cast<std::size_t>(used);
+  return used;
 }
 
 std::size_t writeFeedbackJson(const FeedbackModel& feedback, char* out, std::size_t cap) {
@@ -286,7 +341,7 @@ std::size_t writeFeedbackJson(const FeedbackModel& feedback, char* out, std::siz
     return 0;
   }
   int used = std::snprintf(out, cap, "{\"modules\":[");
-  if (used < 0) {
+  if (!snprintfFits(used, cap)) {
     return 0;
   }
   for (uint8_t module = 0; module < FeedbackModel::kModules; ++module) {
@@ -298,7 +353,8 @@ std::size_t writeFeedbackJson(const FeedbackModel& feedback, char* out, std::siz
     }
     char item[8];
     const int n = std::snprintf(item, sizeof(item), "%s%u", module == 0 ? "" : ",", byte);
-    if (n < 0 || static_cast<std::size_t>(used) + static_cast<std::size_t>(n) + 3 >= cap) {
+    if (!snprintfFits(n, sizeof(item)) ||
+        static_cast<std::size_t>(used) + static_cast<std::size_t>(n) + 3 >= cap) {
       return 0;
     }
     std::memcpy(out + used, item, static_cast<std::size_t>(n));
@@ -342,14 +398,17 @@ std::size_t writeMappingBackup(const NodeRegistry& registry, char* out, std::siz
     char name[48];
     char note[64];
     formatMac(node->mac, mac, sizeof(mac));
-    jsonEscape(node->name, name, sizeof(name));
-    jsonEscape(node->note, note, sizeof(note));
+    if (!jsonEscape(node->name, name, sizeof(name)) ||
+        !jsonEscape(node->note, note, sizeof(note))) {
+      return 0;
+    }
     char item[180];
     const int n = std::snprintf(
         item, sizeof(item),
         "%s{\"mac\":\"%s\",\"name\":\"%s\",\"note\":\"%s\",\"base\":%u,\"channels\":%u}",
         first ? "" : ",", mac, name, note, node->base_address, node->channel_count);
-    if (n < 0 || static_cast<std::size_t>(used) + static_cast<std::size_t>(n) + 3 >= cap) {
+    if (!snprintfFits(n, sizeof(item)) ||
+        static_cast<std::size_t>(used) + static_cast<std::size_t>(n) + 3 >= cap) {
       return 0;
     }
     std::memcpy(out + used, item, static_cast<std::size_t>(n));
@@ -438,6 +497,57 @@ bool restoreMappingBackup(NodeRegistry& registry, const char* json, char* error,
   delete fresh;
   delete[] rows;
   return true;
+}
+
+std::size_t writeSnapshotJson(const NodeRegistry& registry, const SnapshotFields& fields,
+                              const SnapshotCandidate* candidates, std::size_t candidate_count,
+                              uint32_t now_ms, char* out, std::size_t cap) {
+  if (out == nullptr || cap < 128) {
+    return 0;
+  }
+  out[0] = '\0';
+  std::size_t used = 0;
+  char prefix[96];
+  const int n = std::snprintf(
+      prefix, sizeof(prefix),
+      "{\"gateway_channel\":%u,\"learn\":%s,\"learn_remaining_ms\":%lu,\"firmware\":\"",
+      fields.gateway_channel, fields.learn ? "true" : "false",
+      static_cast<unsigned long>(fields.learn_remaining_ms));
+  if (!snprintfFits(n, sizeof(prefix)) || !appendRaw(out, cap, used, prefix) ||
+      !appendEscaped(out, cap, used, fields.firmware) ||
+      !appendRaw(out, cap, used, "\",\"ip\":\"") || !appendEscaped(out, cap, used, fields.ip) ||
+      !appendRaw(out, cap, used, "\",\"ssid\":\"") || !appendEscaped(out, cap, used, fields.ssid)) {
+    return 0;
+  }
+  char suffix[96];
+  const int m = std::snprintf(
+      suffix, sizeof(suffix),
+      "\",\"z21_port\":%u,\"z21_clients\":%u,\"password_set\":%s,\"nodes\":", fields.z21_port,
+      fields.z21_clients, fields.password_set ? "true" : "false");
+  if (!snprintfFits(m, sizeof(suffix)) || !appendRaw(out, cap, used, suffix) ||
+      !writeNodeArray(registry, fields.gateway_channel, now_ms, out, cap, used) ||
+      !appendRaw(out, cap, used, ",\"candidates\":[")) {
+    return 0;
+  }
+  if (candidates == nullptr) {
+    candidate_count = 0;
+  }
+  for (std::size_t i = 0; i < candidate_count; ++i) {
+    char mac[18];
+    char item[96];
+    formatMac(candidates[i].mac, mac, sizeof(mac));
+    const int written = std::snprintf(
+        item, sizeof(item), "%s{\"mac\":\"%s\",\"rssi\":%d,\"channel\":%u,\"age_ms\":%lu}",
+        i == 0 ? "" : ",", mac, candidates[i].rssi, candidates[i].channel,
+        static_cast<unsigned long>(candidates[i].age_ms));
+    if (!snprintfFits(written, sizeof(item)) || !appendRaw(out, cap, used, item)) {
+      return 0;
+    }
+  }
+  if (!appendRaw(out, cap, used, "]}")) {
+    return 0;
+  }
+  return used;
 }
 
 }  // namespace funkmelder

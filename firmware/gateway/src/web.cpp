@@ -10,7 +10,6 @@
 #include <WiFi.h>
 
 #include <cstdio>
-#include <cstring>
 
 #if !defined(FUNKMELDER_GATEWAY_WIFI)
 #include <ETH.h>
@@ -20,20 +19,6 @@ namespace funkmelder {
 namespace {
 
 constexpr std::size_t kJsonCap = 20480;
-
-void add(char* out, std::size_t cap, std::size_t& used, const char* text) {
-  if (text == nullptr || used >= cap) {
-    return;
-  }
-  const std::size_t n = std::strlen(text);
-  if (used + n >= cap) {
-    used = cap;
-    return;
-  }
-  std::memcpy(out + used, text, n);
-  used += n;
-  out[used] = '\0';
-}
 
 }  // namespace
 
@@ -122,14 +107,6 @@ std::size_t StatusSite::fillSnapshot(char* out, std::size_t cap) {
   }
   const uint32_t now = millis();
   const uint8_t channel = app_.radioChannel() == 0 ? espnow_channel_ : app_.radioChannel();
-  char* nodes = new char[kJsonCap];
-  if (writeNodesJson(app_.registry(), channel, now, nodes, kJsonCap) == 0) {
-    std::snprintf(nodes, kJsonCap, "{\"nodes\":[]}");
-  }
-  const char* array = std::strchr(nodes, '[');
-  if (array == nullptr) {
-    array = "[]";
-  }
 #if defined(FUNKMELDER_GATEWAY_WIFI)
   const String ip = WiFi.localIP().toString();
   const String ssid = WiFi.SSID();
@@ -137,37 +114,27 @@ std::size_t StatusSite::fillSnapshot(char* out, std::size_t cap) {
   const String ip = ETH.localIP().toString();
   const String ssid;
 #endif
-  const uint32_t left = app_.learnRemainingMs(now);
-  int used = std::snprintf(
-      out, cap,
-      "{\"gateway_channel\":%u,\"learn\":%s,\"learn_remaining_ms\":%lu,\"firmware\":\"%s\","
-      "\"ip\":\"%s\",\"ssid\":\"%s\",\"z21_port\":%u,\"z21_clients\":%u,\"password_set\":%s,"
-      "\"nodes\":",
-      channel, app_.learnEnabled(now) ? "true" : "false", static_cast<unsigned long>(left),
-      FW_VERSION, ip.c_str(), ssid.c_str(), app_.config().udp_port,
-      static_cast<unsigned>(app_.server().clientCount()), admin_.hasPassword() ? "true" : "false");
-  if (used < 0 || static_cast<std::size_t>(used) >= cap) {
-    delete[] nodes;
-    return 0;
-  }
-  std::size_t at = static_cast<std::size_t>(used);
-  add(out, cap, at, array);
-  add(out, cap, at, ",\"candidates\":[");
+  SnapshotFields fields;
+  fields.gateway_channel = channel;
+  fields.learn = app_.learnEnabled(now);
+  fields.learn_remaining_ms = app_.learnRemainingMs(now);
+  fields.firmware = FW_VERSION;
+  fields.ip = ip.c_str();
+  fields.ssid = ssid.c_str();
+  fields.z21_port = app_.config().udp_port;
+  fields.z21_clients = static_cast<uint16_t>(app_.server().clientCount());
+  fields.password_set = admin_.hasPassword();
+
   GatewayApplication::Candidate seen[12];
   const std::size_t n = app_.candidates(seen, 12);
+  SnapshotCandidate candidates[12];
   for (std::size_t i = 0; i < n; ++i) {
-    char mac[18];
-    char item[96];
-    formatMac(seen[i].mac, mac, sizeof(mac));
-    const uint32_t age = now - seen[i].seen_ms;
-    std::snprintf(item, sizeof(item),
-                  "%s{\"mac\":\"%s\",\"rssi\":%d,\"channel\":%u,\"age_ms\":%lu}", i == 0 ? "" : ",",
-                  mac, seen[i].rssi, seen[i].channel, static_cast<unsigned long>(age));
-    add(out, cap, at, item);
+    candidates[i].mac = seen[i].mac;
+    candidates[i].rssi = seen[i].rssi;
+    candidates[i].channel = seen[i].channel;
+    candidates[i].age_ms = now - seen[i].seen_ms;
   }
-  add(out, cap, at, "]}");
-  delete[] nodes;
-  return at < cap ? at : 0;
+  return writeSnapshotJson(app_.registry(), fields, candidates, n, now, out, cap);
 }
 
 void StatusSite::serveUi() {
@@ -190,8 +157,8 @@ void StatusSite::handleSnapshot() {
 
 void StatusSite::handleNodes() {
   char* body = new char[kJsonCap];
-  const std::size_t n =
-      writeNodesJson(app_.registry(), app_.radioChannel(), millis(), body, kJsonCap);
+  const uint8_t channel = app_.radioChannel() == 0 ? espnow_channel_ : app_.radioChannel();
+  const std::size_t n = writeNodesJson(app_.registry(), channel, millis(), body, kJsonCap);
   if (n == 0) {
     delete[] body;
     sendJson(500, "{\"error\":\"buffer\"}");
