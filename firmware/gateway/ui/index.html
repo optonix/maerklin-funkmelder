@@ -345,16 +345,22 @@ function paintSettings() {
     try { await api("/api/import", null, await file.text()); toast("Zuordnung ersetzt"); await refresh(); } catch (e) { toast(e.message); }
   };
   $("#reboot").onclick = async () => { try { await api("/api/reboot", { yes: "1" }); toast("Startet neu"); } catch (e) { toast(e.message); } };
-  $("#upload").onclick = () => {
+  $("#upload").onclick = async () => {
     const file = $("#file").files[0]; if (!file) return;
-    const xhr = new XMLHttpRequest();
-    xhr.open("POST", "/api/ota");
-    xhr.setRequestHeader("X-Token", token);
-    xhr.upload.onprogress = (ev) => { if (ev.lengthComputable) $("#prog").style.width = (100 * ev.loaded / ev.total) + "%"; };
-    xhr.onload = () => toast(xhr.status === 200 ? "Firmware übernommen, Neustart" : xhr.responseText);
-    const body = new FormData();
-    body.append("firmware", file);
-    xhr.send(body);
+    if (!token) await login();
+    const send = () => new Promise((resolve) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open("POST", "/api/ota");
+      xhr.setRequestHeader("X-Token", token);
+      xhr.upload.onprogress = (ev) => { if (ev.lengthComputable) $("#prog").style.width = (100 * ev.loaded / ev.total) + "%"; };
+      xhr.onload = () => resolve(xhr);
+      const body = new FormData();
+      body.append("firmware", file);
+      xhr.send(body);
+    });
+    let xhr = await send();
+    if (xhr.status === 401) { await login(); xhr = await send(); }
+    toast(xhr.status === 200 ? "Firmware übernommen, Neustart" : xhr.responseText);
   };
 }
 async function refresh() {
@@ -367,7 +373,7 @@ function live() {
   if (!port) return;
   try {
     const ws = new WebSocket(`${proto}://${location.hostname}${port}/`);
-    ws.onmessage = (ev) => { snap = JSON.parse(ev.data); if (route !== "node" || document.activeElement.tagName !== "INPUT") paint(); };
+    ws.onmessage = (ev) => { try { snap = JSON.parse(ev.data); if (route !== "node" || document.activeElement.tagName !== "INPUT") paint(); } catch (e) {} };
     ws.onclose = () => setTimeout(live, 2000);
   } catch (e) {}
 }

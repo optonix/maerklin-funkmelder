@@ -25,6 +25,30 @@ std::size_t writeNodesJson(const NodeRegistry& registry, uint8_t gateway_channel
                            char* out, std::size_t cap);
 std::size_t writeFeedbackJson(const FeedbackModel& feedback, char* out, std::size_t cap);
 
+struct SnapshotFields {
+  uint8_t gateway_channel = 0;
+  bool learn = false;
+  uint32_t learn_remaining_ms = 0;
+  const char* firmware = "";
+  const char* ip = "";
+  const char* ssid = "";
+  uint16_t z21_port = 0;
+  uint16_t z21_clients = 0;
+  bool password_set = false;
+};
+
+struct SnapshotCandidate {
+  MacAddress mac{};
+  int8_t rssi = 0;
+  uint8_t channel = 0;
+  uint32_t age_ms = 0;
+};
+
+// Full UI snapshot: gateway fields, node list, and learn-mode candidates.
+std::size_t writeSnapshotJson(const NodeRegistry& registry, const SnapshotFields& fields,
+                              const SnapshotCandidate* candidates, std::size_t candidate_count,
+                              uint32_t now_ms, char* out, std::size_t cap);
+
 enum class NodeHealth : uint8_t { Ok, Gaps, Stale };
 NodeHealth nodeHealth(const NodeRecord& node, uint32_t now_ms, uint32_t stale_after_ms = 120000);
 
@@ -38,6 +62,7 @@ struct MappingNode {
 
 // Backup is the JSON object {"version":1,"nodes":[{mac,name,note,base,channels}]}.
 std::size_t writeMappingBackup(const NodeRegistry& registry, char* out, std::size_t cap);
-bool restoreMappingBackup(NodeRegistry& registry, const char* json, char* error, std::size_t error_cap);
+bool restoreMappingBackup(NodeRegistry& registry, const char* json, char* error,
+                          std::size_t error_cap);
 
 }  // namespace funkmelder
