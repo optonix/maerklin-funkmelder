@@ -5,9 +5,12 @@ Code, Bezeichner und Kommentare sind Englisch. README und `docs/` sind Deutsch.
 ## Bauen und testen
 
 ```bash
-pio run -e node -e gateway
+pio run -e node -e gateway_esp32dev -e gateway
+python3 tools/check_stack_usage.py
 pio test -e native
 ```
+
+`tools/check_stack_usage.py` liest die `-fstack-usage`-Dateien der Firmware und bricht ab, wenn eine Funktion aus `firmware/` oder `lib/funkmelder/` mehr als 1024 Byte Stack braucht.
 
 Die Kernlogik liegt in `lib/funkmelder` und darf kein Arduino-Header einbinden.
 Hardware-Adapter gehoeren nach `firmware/node` oder `firmware/gateway`.
