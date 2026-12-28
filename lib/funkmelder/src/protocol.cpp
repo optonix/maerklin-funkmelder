@@ -203,4 +203,26 @@ bool decodeAuthCommandForNode(const uint8_t* data, std::size_t length, const cha
   return decodeAuthCommand(data, length, kDefaultCommandSecret, out);
 }
 
+const char* packetTypeName(PacketType type) {
+  switch (type) {
+    case PacketType::Occupancy:
+      return "Occupancy";
+    case PacketType::Heartbeat:
+      return "Heartbeat";
+    case PacketType::EnterConfig:
+      return "EnterConfig";
+    case PacketType::Beacon:
+      return "Beacon";
+    case PacketType::Ack:
+      return "Ack";
+    case PacketType::Probe:
+      return "Probe";
+    case PacketType::AuthCommand:
+      return "AuthCommand";
+    case PacketType::Info:
+      return "Info";
+  }
+  return "?";
+}
+
 }  // namespace funkmelder

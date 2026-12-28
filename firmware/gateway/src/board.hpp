@@ -1,5 +1,6 @@
 #pragma once
 
+#include "funkmelder/air_rx_queue.hpp"
 #include "funkmelder/config.hpp"
 #include "funkmelder/ports.hpp"
 #include "funkmelder/protocol.hpp"
@@ -112,6 +113,10 @@ private:
 
 class GatewayRadio final : public IRadioLink {
 public:
+  struct SendStatus {
+    MacAddress dest{};
+    bool ok = false;
+  };
   // lock_channel is for the Ethernet build, which has no STA. On WiFi the
   // radio must stay on the router channel, so peers use channel 0.
   bool begin(uint8_t channel, bool lock_channel) {
@@ -134,10 +139,25 @@ public:
     esp_wifi_set_ps(WIFI_PS_NONE);
     WiFi.setSleep(false);
     esp_now_register_recv_cb(&GatewayRadio::onReceive);
+    esp_now_register_send_cb(&GatewayRadio::onSend);
     instance_ = this;
     ready_ = true;
     return true;
   }
+
+  bool popSendStatus(SendStatus& out) {
+    portENTER_CRITICAL(&mux_);
+    if (tx_tail_ == tx_head_) {
+      portEXIT_CRITICAL(&mux_);
+      return false;
+    }
+    out = tx_queue_[tx_tail_];
+    tx_tail_ = static_cast<uint8_t>((tx_tail_ + 1) % kTxStatusSlots);
+    portEXIT_CRITICAL(&mux_);
+    return true;
+  }
+
+  uint32_t rxOverflowCount() const { return rx_.overflowCount(); }
 
   void followChannel(uint8_t channel) { channel_ = channel; }
 
@@ -157,34 +177,20 @@ public:
     peer.channel = lock_channel_ ? channel_ : 0;
     peer.ifidx = WIFI_IF_STA;
     peer.encrypt = false;
-    if (esp_now_is_peer_exist(dest.bytes)) {
-      esp_now_del_peer(dest.bytes);
-    }
-    if (esp_now_add_peer(&peer) != ESP_OK) {
-      return false;
+    if (!esp_now_is_peer_exist(dest.bytes)) {
+      if (esp_now_add_peer(&peer) != ESP_OK) {
+        return false;
+      }
     }
     return esp_now_send(dest.bytes, data, length) == ESP_OK;
   }
 
   bool receive(uint8_t* buffer, std::size_t capacity, std::size_t* out_length, MacAddress* from,
                int8_t* rssi) override {
-    if (!pending_ || buffer == nullptr || out_length == nullptr || pending_len_ > capacity) {
-      return false;
-    }
     portENTER_CRITICAL(&mux_);
-    const uint8_t length = pending_len_;
-    std::memcpy(buffer, rx_frame_, length);
-    if (from != nullptr) {
-      std::memcpy(from->bytes, pending_mac_, 6);
-    }
-    const int8_t seen = pending_rssi_;
-    pending_ = false;
+    const bool ok = rx_.pop(buffer, capacity, out_length, from, rssi);
     portEXIT_CRITICAL(&mux_);
-    *out_length = length;
-    if (rssi != nullptr) {
-      *rssi = seen;
-    }
-    return true;
+    return ok;
   }
 
   uint8_t channel() const { return channel_; }
@@ -225,25 +231,36 @@ private:
       return;
     }
     portENTER_CRITICAL(&instance_->mux_);
-    std::memcpy(instance_->pending_mac_, mac, 6);
-    std::memcpy(instance_->rx_frame_, data, static_cast<std::size_t>(len));
-    instance_->pending_len_ = static_cast<uint8_t>(len);
-    instance_->pending_rssi_ = instance_->lookupRssi(mac);
-    instance_->pending_ = true;
+    const int8_t seen = instance_->lookupRssi(mac);
+    instance_->rx_.push(mac, data, static_cast<std::size_t>(len), seen);
+    portEXIT_CRITICAL(&instance_->mux_);
+  }
+
+  static void onSend(const uint8_t* mac, esp_now_send_status_t status) {
+    if (instance_ == nullptr || mac == nullptr) {
+      return;
+    }
+    portENTER_CRITICAL(&instance_->mux_);
+    const uint8_t next = static_cast<uint8_t>((instance_->tx_head_ + 1) % kTxStatusSlots);
+    if (next != instance_->tx_tail_) {
+      std::memcpy(instance_->tx_queue_[instance_->tx_head_].dest.bytes, mac, 6);
+      instance_->tx_queue_[instance_->tx_head_].ok = status == ESP_NOW_SEND_SUCCESS;
+      instance_->tx_head_ = next;
+    }
     portEXIT_CRITICAL(&instance_->mux_);
   }
 
   static constexpr uint8_t kRssiSlots = 8;
+  static constexpr uint8_t kTxStatusSlots = 8;
   static GatewayRadio* instance_;
   portMUX_TYPE mux_ = portMUX_INITIALIZER_UNLOCKED;
   uint8_t channel_ = kDefaultWifiChannel;
   bool lock_channel_ = true;
   bool ready_ = false;
-  volatile bool pending_ = false;
-  volatile uint8_t pending_len_ = 0;
-  int8_t pending_rssi_ = 0;
-  uint8_t rx_frame_[kAirCapacity]{};
-  uint8_t pending_mac_[6]{};
+  AirRxQueue rx_{};
+  uint8_t tx_head_ = 0;
+  uint8_t tx_tail_ = 0;
+  SendStatus tx_queue_[kTxStatusSlots]{};
   uint8_t rssi_mac_[kRssiSlots][6]{};
   int8_t rssi_dbm_[kRssiSlots]{};
   uint8_t rssi_slot_ = 0;

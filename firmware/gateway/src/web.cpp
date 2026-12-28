@@ -1,5 +1,7 @@
 #include "web.hpp"
 
+#include "board.hpp"
+#include "funkmelder/log_api.hpp"
 #include "funkmelder/status_api.hpp"
 #include "ui_gz.hpp"
 #include "version.hpp"
@@ -23,8 +25,9 @@ constexpr std::size_t kJsonCap = 20480;
 
 }  // namespace
 
-StatusSite::StatusSite(GatewayApplication& app, uint8_t espnow_channel)
-    : app_(app), espnow_channel_(espnow_channel) {}
+StatusSite::StatusSite(GatewayApplication& app, EventLog& log, GatewayRadio* radio,
+                       uint8_t espnow_channel)
+    : app_(app), log_(log), radio_(radio), espnow_channel_(espnow_channel) {}
 
 bool StatusSite::guard() {
   if (admin_.authorized(server_.header("X-Token").c_str())) {
@@ -86,6 +89,14 @@ void StatusSite::begin() {
   });
   server_.on("/api/ota", HTTP_POST, [this]() { handleOta(); }, [this]() { handleOtaUpload(); });
   server_.on("/api/firmware", HTTP_GET, [this]() { handleFirmware(); });
+  server_.on("/api/logs", HTTP_GET, [this]() { handleLogs(); });
+  server_.on("/api/logs/config", HTTP_POST, [this]() {
+    if (guard()) handleLogsConfig();
+  });
+  server_.on("/api/logs/clear", HTTP_POST, [this]() {
+    if (guard()) handleLogsClear();
+  });
+  loadLogConfig();
   server_.on(
       "/api/firmware/node", HTTP_POST, [this]() { handleNodeImageDone(); },
       [this]() { handleNodeImageUpload(); });
@@ -99,6 +110,8 @@ void StatusSite::begin() {
 
 void StatusSite::handle() {
   syncOtaAccessPoint();
+  drainRadioEvents();
+  log_.tick(millis());
   server_.handleClient();
   ws_.loop();
   if (ws_.connectedClients() > 0 && static_cast<uint32_t>(millis() - last_push_ms_) > 1000) {
@@ -478,6 +491,97 @@ void StatusSite::handleNodeImageDownload() {
   }
   server_.streamFile(file, "application/octet-stream");
   file.close();
+}
+
+void StatusSite::loadLogConfig() {
+  Preferences prefs;
+  if (!prefs.begin("funkmelder", true)) {
+    return;
+  }
+  const uint8_t mode = static_cast<uint8_t>(prefs.getUChar("logmode", 1));
+  const uint32_t melder_until = prefs.getUInt("logmelder", 0);
+  log_.loadPersisted(mode, melder_until, millis());
+  prefs.end();
+}
+
+void StatusSite::persistLogConfig() {
+  Preferences prefs;
+  if (!prefs.begin("funkmelder", false)) {
+    return;
+  }
+  prefs.putUChar("logmode", log_.persistedMode());
+  prefs.putUInt("logmelder", log_.persistedMelderDebugUntil());
+  prefs.end();
+}
+
+void StatusSite::drainRadioEvents() {
+  if (radio_ == nullptr) {
+    return;
+  }
+  app_.noteRxOverflow(radio_->rxOverflowCount(), millis());
+  GatewayRadio::SendStatus status;
+  while (radio_->popSendStatus(status)) {
+    app_.noteEspNowTxResult(status.dest, status.ok, millis());
+  }
+}
+
+void StatusSite::handleLogs() {
+  LogQuery query;
+  if (server_.hasArg("since")) {
+    query.since_seq = static_cast<uint32_t>(server_.arg("since").toInt());
+  }
+  if (server_.hasArg("source")) {
+    const String src = server_.arg("source");
+    query.filter_by_source = true;
+    query.source_filter =
+        src == "node" || src == "melder" ? LogSource::Node : LogSource::Gateway;
+  }
+  if (server_.hasArg("q")) {
+    const String q = server_.arg("q");
+    q.toCharArray(query.search, sizeof(query.search));
+  }
+  char* body = new char[kJsonCap];
+  const std::size_t n =
+      writeLogsJson(log_, &app_.registry(), query, millis(), body, kJsonCap);
+  if (n == 0) {
+    delete[] body;
+    sendJson(500, "{\"error\":\"buffer\"}");
+    return;
+  }
+  sendJson(200, body);
+  delete[] body;
+}
+
+void StatusSite::handleLogsConfig() {
+  const String raw = server_.arg("plain");
+  LogMode mode = log_.mode();
+  bool melder = log_.melderDebug();
+  bool clear = false;
+  if (!parseLogConfigBody(raw.c_str(), mode, &melder, clear)) {
+    sendJson(400, "{\"error\":\"config\"}");
+    return;
+  }
+  log_.setMode(mode);
+  log_.setMelderDebug(melder, millis());
+  if (clear) {
+    log_.clear();
+  }
+  log_.add(millis(), LogSource::Gateway, nullptr, LogCategory::System, LogLevel::Info,
+           "Log-Einstellungen geändert");
+  persistLogConfig();
+  char body[192];
+  if (writeLogConfigJson(log_, millis(), body, sizeof(body)) == 0) {
+    sendJson(500, "{\"error\":\"buffer\"}");
+    return;
+  }
+  sendJson(200, body);
+}
+
+void StatusSite::handleLogsClear() {
+  log_.clear();
+  log_.add(millis(), LogSource::Gateway, nullptr, LogCategory::System, LogLevel::Info,
+           "Log geleert");
+  sendJson(200, "{\"ok\":true}");
 }
 
 void StatusSite::syncOtaAccessPoint() {

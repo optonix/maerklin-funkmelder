@@ -2,6 +2,8 @@
 #include "version.hpp"
 #include "web.hpp"
 
+#include "funkmelder/event_log.hpp"
+
 #if defined(FUNKMELDER_GATEWAY_WIFI)
 #include "wifi_uplink.hpp"
 #endif
@@ -15,6 +17,7 @@ funkmelder::GatewayRadio g_radio;
 funkmelder::EthUdp g_udp;
 funkmelder::GatewayStore g_store;
 funkmelder::GatewayApplication* g_app = nullptr;
+funkmelder::EventLog g_log;
 funkmelder::StatusSite* g_site = nullptr;
 #if defined(FUNKMELDER_GATEWAY_WIFI)
 funkmelder::WifiUplink g_wifi;
@@ -65,12 +68,15 @@ void setup() {
   }
 
   g_app = new funkmelder::GatewayApplication(config, g_clock, g_radio, g_udp, &g_store);
+  g_app->setEventLog(&g_log);
+  g_log.add(millis(), funkmelder::LogSource::Gateway, nullptr, funkmelder::LogCategory::System,
+            funkmelder::LogLevel::Info, "Gateway gestartet");
   g_app->setIdentity(ownMac());
   g_app->setSharedSecret(config.secret);
   g_app->observeChannel(channel, millis());
   g_app->startLearnWindow(millis());
   g_app->loadRegistry();
-  g_site = new funkmelder::StatusSite(*g_app, channel);
+  g_site = new funkmelder::StatusSite(*g_app, g_log, &g_radio, channel);
   g_site->begin();
   Serial.printf("Z21 UDP %u, ESP-NOW channel %u, nodes %u\n", config.udp_port, channel,
                 static_cast<unsigned>(g_app->registry().usedCount()));

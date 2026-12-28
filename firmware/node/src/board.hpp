@@ -144,9 +144,10 @@ public:
                            dest.bytes[2] == 0xFF && dest.bytes[3] == 0xFF &&
                            dest.bytes[4] == 0xFF && dest.bytes[5] == 0xFF;
     if (!broadcast) {
-      esp_now_del_peer(mac);
-      if (esp_now_add_peer(mac, ESP_NOW_ROLE_COMBO, channel_, nullptr, 0) != 0) {
-        return false;
+      if (!esp_now_is_peer_exist(mac)) {
+        if (esp_now_add_peer(mac, ESP_NOW_ROLE_COMBO, channel_, nullptr, 0) != 0) {
+          return false;
+        }
       }
     } else if (!ensureBroadcastPeer()) {
       return false;

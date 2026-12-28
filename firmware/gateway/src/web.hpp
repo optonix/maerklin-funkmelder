@@ -1,6 +1,7 @@
 #pragma once
 
 #include "funkmelder/admin_gate.hpp"
+#include "funkmelder/event_log.hpp"
 #include "funkmelder/gateway_application.hpp"
 
 #include <FS.h>
@@ -9,9 +10,11 @@
 
 namespace funkmelder {
 
+class GatewayRadio;
+
 class StatusSite {
 public:
-  StatusSite(GatewayApplication& app, uint8_t espnow_channel);
+  StatusSite(GatewayApplication& app, EventLog& log, GatewayRadio* radio, uint8_t espnow_channel);
   void begin();
   void handle();
 
@@ -45,8 +48,16 @@ private:
   void handleFirmwareUpdate();
   void handleNodeImageDownload();
   void syncOtaAccessPoint();
+  void drainRadioEvents();
+  void handleLogs();
+  void handleLogsConfig();
+  void handleLogsClear();
+  void persistLogConfig();
+  void loadLogConfig();
 
   GatewayApplication& app_;
+  EventLog& log_;
+  GatewayRadio* radio_;
   uint8_t espnow_channel_;
   AdminGate admin_{};
   WebServer server_{80};

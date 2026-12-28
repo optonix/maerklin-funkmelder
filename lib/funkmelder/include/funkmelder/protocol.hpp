@@ -105,5 +105,6 @@ bool decodeAuthCommand(const uint8_t* data, std::size_t length, const char* secr
 bool decodeAuthCommandForNode(const uint8_t* data, std::size_t length, const char* secret,
                               AuthCommand& out);
 const char* commandSecret(const char* secret);
+const char* packetTypeName(PacketType type);
 
 }  // namespace funkmelder
