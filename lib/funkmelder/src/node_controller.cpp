@@ -16,6 +16,9 @@ void NodeController::setConfig(const NodeConfig& config) {
   }
   state_.setChannelCount(config_.channel_count);
   heartbeat_.setInterval(config_.heartbeat_ms);
+  if (boot_marked_) {
+    heartbeat_.applyMacBootOffset(self_, boot_ms_);
+  }
   for (uint8_t i = 0; i < kMaxChannels; ++i) {
     channels_[i].setTimings(config_.debounce_ms, config_.release_delay_ms);
   }
@@ -92,6 +95,7 @@ NodeDecision NodeController::tick(uint32_t now_ms, const bool raw_high[kMaxChann
   if (!boot_marked_) {
     boot_marked_ = true;
     boot_ms_ = now_ms;
+    heartbeat_.applyMacBootOffset(self_, now_ms);
   }
 
   for (uint8_t i = 0; i < config_.channel_count; ++i) {

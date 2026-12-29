@@ -12,6 +12,8 @@
 #include <cstdio>
 #include <cstring>
 
+#include "funkmelder/node_air_log.hpp"
+
 extern "C" {
 #include <espnow.h>
 #include <gpio.h>
@@ -95,7 +97,6 @@ private:
 class EspNowLink final : public IRadioLink {
 public:
   bool start(uint8_t wifi_channel, bool listen) override {
-    const bool channel_changed = channel_ != wifi_channel;
     channel_ = wifi_channel;
     WiFi.persistent(false);
     if (WiFi.getMode() != WIFI_STA) {
@@ -109,16 +110,14 @@ public:
         return false;
       }
       ready_ = true;
+      esp_now_register_recv_cb(&EspNowLink::onReceive);
+      esp_now_register_send_cb(&EspNowLink::onSend);
     }
     wifi_set_channel(channel_);
-    (void)listen;
-    esp_now_set_self_role(ESP_NOW_ROLE_COMBO);
-    esp_now_register_recv_cb(&EspNowLink::onReceive);
-    esp_now_register_send_cb(&EspNowLink::onSend);
+    listening_ = listen;
+    // CONTROLLER + SLAVE peer matches the ESP8266 NONOS pairing that worked in v0.1.2.
+    esp_now_set_self_role(listen ? ESP_NOW_ROLE_COMBO : ESP_NOW_ROLE_CONTROLLER);
     instance_ = this;
-    if (channel_changed || !broadcast_ready_) {
-      ensureBroadcastPeer();
-    }
     return true;
   }
 
@@ -126,7 +125,6 @@ public:
     if (ready_) {
       esp_now_deinit();
       ready_ = false;
-      broadcast_ready_ = false;
       rx_head_ = 0;
       rx_tail_ = 0;
     }
@@ -136,6 +134,7 @@ public:
 
   bool send(const MacAddress& dest, const uint8_t* data, std::size_t length) override {
     if (!ready_ || data == nullptr || length == 0 || length > 250) {
+      NODE_AIR_LOG("send skip ready=%d len=%u", ready_ ? 1 : 0, static_cast<unsigned>(length));
       return false;
     }
     uint8_t mac[6];
@@ -144,24 +143,29 @@ public:
                            dest.bytes[2] == 0xFF && dest.bytes[3] == 0xFF &&
                            dest.bytes[4] == 0xFF && dest.bytes[5] == 0xFF;
     wifi_set_channel(channel_);
-    if (!broadcast) {
-      if (!ensureUnicastPeer(const_cast<uint8_t*>(mac))) {
-        return false;
-      }
-    } else if (!ensureBroadcastPeer()) {
+    if (!refreshPeer(mac)) {
+      NODE_AIR_LOG("send %s peer add fail ch=%u", broadcast ? "bcast" : "ucast", channel_);
       return false;
     }
     send_ok_ = false;
     send_done_ = false;
-    if (esp_now_send(mac, const_cast<uint8_t*>(data), static_cast<int>(length)) != 0) {
+    last_cb_status_ = 0xFF;
+    const int rc = esp_now_send(mac, const_cast<uint8_t*>(data), static_cast<int>(length));
+    if (rc != 0) {
       send_done_ = true;
+      NODE_AIR_LOG("send %s esp_now_send rc=%d ch=%u role=%s", broadcast ? "bcast" : "ucast", rc,
+                   channel_, listening_ ? "combo" : "ctl");
       return false;
     }
     const uint32_t started = ::millis();
     while (!send_done_ && static_cast<uint32_t>(::millis() - started) < 80) {
       delay(1);
     }
-    return send_done_ && send_ok_;
+    const bool ok = send_done_ && send_ok_;
+    NODE_AIR_LOG("send %s cb=%s st=%u ch=%u role=%s", broadcast ? "bcast" : "ucast",
+                 send_done_ ? (send_ok_ ? "ok" : "fail") : "timeout", last_cb_status_, channel_,
+                 listening_ ? "combo" : "ctl");
+    return ok;
   }
 
   bool receive(uint8_t* buffer, std::size_t capacity, std::size_t* out_length, MacAddress* from,
@@ -195,24 +199,11 @@ public:
   }
 
 private:
-  bool ensureBroadcastPeer() {
-    uint8_t mac[6];
-    std::memset(mac, 0xFF, sizeof(mac));
+  bool refreshPeer(uint8_t* mac) {
     if (esp_now_is_peer_exist(mac)) {
-      esp_now_set_peer_channel(mac, channel_);
-      broadcast_ready_ = true;
-      return true;
+      esp_now_del_peer(mac);
     }
-    broadcast_ready_ = esp_now_add_peer(mac, ESP_NOW_ROLE_COMBO, channel_, nullptr, 0) == 0;
-    return broadcast_ready_;
-  }
-
-  bool ensureUnicastPeer(uint8_t* mac) {
-    if (esp_now_is_peer_exist(mac)) {
-      esp_now_set_peer_channel(mac, channel_);
-      return true;
-    }
-    return esp_now_add_peer(mac, ESP_NOW_ROLE_COMBO, channel_, nullptr, 0) == 0;
+    return esp_now_add_peer(mac, ESP_NOW_ROLE_SLAVE, channel_, nullptr, 0) == 0;
   }
 
   static void onReceive(uint8_t* mac, uint8_t* data, uint8_t len) {
@@ -235,6 +226,7 @@ private:
     if (instance_ == nullptr) {
       return;
     }
+    instance_->last_cb_status_ = status;
     instance_->send_ok_ = status == 0;
     instance_->send_done_ = true;
   }
@@ -243,12 +235,13 @@ private:
   static EspNowLink* instance_;
   uint8_t channel_ = kDefaultWifiChannel;
   bool ready_ = false;
-  bool broadcast_ready_ = false;
+  bool listening_ = true;
   volatile uint8_t rx_head_ = 0;
   volatile uint8_t rx_tail_ = 0;
   volatile uint8_t rx_len_[kRxSlots]{};
   volatile bool send_done_ = true;
   volatile bool send_ok_ = false;
+  volatile uint8_t last_cb_status_ = 0xFF;
   uint8_t rx_slot_[kRxSlots][kAirCapacity]{};
   uint8_t rx_mac_[kRxSlots][6]{};
 };

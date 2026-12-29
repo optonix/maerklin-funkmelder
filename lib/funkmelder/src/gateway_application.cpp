@@ -137,10 +137,15 @@ void GatewayApplication::poll() {
     if (frame.type == PacketType::Info) {
       NodeRecord* known = registry_.findMutable(frame.node_id);
       if (known != nullptr && frame.info_text[0] != '\0') {
+        const bool broadcast_mode = std::strstr(frame.info_text, "+bc") != nullptr;
         std::snprintf(known->fw_version, sizeof(known->fw_version), "%s", frame.info_text);
         firmware_.noteNodeVersion(frame.node_id, known->fw_version, clock_.millis());
         logText(LogSource::Node, &frame.node_id, LogCategory::Firmware, LogLevel::Info,
                 frame.info_text);
+        if (broadcast_mode) {
+          logText(LogSource::Node, &frame.node_id, LogCategory::EspNow, LogLevel::Warn,
+                  "Knoten sendet Broadcast-Fallback");
+        }
       }
       continue;
     }

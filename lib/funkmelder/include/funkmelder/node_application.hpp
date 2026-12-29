@@ -54,6 +54,11 @@ private:
   bool listening_ = false;
   uint32_t listen_started_ms_ = 0;
   uint32_t listen_for_ms_ = 0;
+  uint32_t last_beacon_ms_ = 0;
+  bool broadcast_send_mode_ = false;
+  uint8_t unicast_fail_streak_ = 0;
+  bool handleSendFailure(uint32_t now_ms);
+  void firmwareLabel(char* out, std::size_t cap) const;
 };
 
 }  // namespace funkmelder

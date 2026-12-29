@@ -83,7 +83,8 @@ git push origin v0.1.0
 ```
 
 Lokal ohne Tag bleibt die angezeigte Version `dev`. Serielle Konsole und die
-Statusseite des Gateways (sowie das Portal des Knotens) zeigen `FW_VERSION`.
+Statusseite des Gateways (sowie das Portal des Knotens) zeigen `FW_VERSION`. Aktuelle
+Funkmelder-Versionen und Änderungen: [CHANGELOG.md](../CHANGELOG.md).
 
 Prüfsummen:
 
