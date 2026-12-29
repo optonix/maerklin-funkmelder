@@ -1,5 +1,8 @@
 #include "funkmelder/node_application.hpp"
 
+#include "funkmelder/node_air_log.hpp"
+
+#include <cstdio>
 #include <cstring>
 
 namespace funkmelder {
@@ -71,17 +74,66 @@ void NodeApplication::handleAir(const uint8_t* data, std::size_t length, uint32_
   }
   if (frame.type == PacketType::Ack && frame.node_id == self_) {
     channel_.noteAck(frame.sequence, frame.wifi_channel, now_ms);
-  } else if (frame.type == PacketType::Beacon &&
-             acceptGatewayBeacon(config_.gateway, config_.installation_id, frame.node_id,
-                                 frame.uptime_ms)) {
-    if (frame.node_id != config_.gateway || frame.uptime_ms != config_.installation_id) {
-      config_.gateway = frame.node_id;
-      config_.installation_id = frame.uptime_ms;
-      identity_dirty_ = true;
-      controller_.setConfig(config_);
+  } else if (frame.type == PacketType::Beacon) {
+    if (acceptGatewayBeacon(config_.gateway, config_.installation_id, frame.node_id,
+                            frame.uptime_ms)) {
+      char gw[20];
+      formatMac(frame.node_id, gw, sizeof(gw));
+      NODE_AIR_LOG("beacon ok ch=%u gw=%s mode=%u", frame.wifi_channel, gw,
+                   static_cast<unsigned>(channel_.mode()));
+      last_beacon_ms_ = now_ms;
+      if (frame.node_id != config_.gateway || frame.uptime_ms != config_.installation_id) {
+        config_.gateway = frame.node_id;
+        config_.installation_id = frame.uptime_ms;
+        identity_dirty_ = true;
+        controller_.setConfig(config_);
+      }
+      channel_.noteBeacon(frame.wifi_channel, now_ms);
+    } else {
+      NODE_AIR_LOG("beacon reject ch=%u mode=%u", frame.wifi_channel,
+                   static_cast<unsigned>(channel_.mode()));
     }
-    channel_.noteBeacon(frame.wifi_channel, now_ms);
   }
+}
+
+void NodeApplication::firmwareLabel(char* out, std::size_t cap) const {
+  if (out == nullptr || cap == 0) {
+    return;
+  }
+  if (broadcast_send_mode_) {
+    std::snprintf(out, cap, "%s+bc", config_.firmware);
+  } else {
+    std::snprintf(out, cap, "%s", config_.firmware);
+  }
+}
+
+bool NodeApplication::handleSendFailure(uint32_t now_ms) {
+  constexpr uint32_t kBeaconFreshMs = 8000;
+  const bool beacon_fresh =
+      last_beacon_ms_ != 0 && static_cast<uint32_t>(now_ms - last_beacon_ms_) < kBeaconFreshMs;
+  if (beacon_fresh) {
+    if (unicast_fail_streak_ < 255) {
+      ++unicast_fail_streak_;
+    }
+    NODE_AIR_LOG("unicast fail miss=%u streak=%u bcast=%u", channel_.misses(),
+                 unicast_fail_streak_, broadcast_send_mode_ ? 1u : 0u);
+    if (!broadcast_send_mode_ && unicast_fail_streak_ >= 3) {
+      broadcast_send_mode_ = true;
+      NODE_AIR_LOG("air mode -> broadcast (beacons still heard)");
+    }
+    if (!broadcast_send_mode_) {
+      controller_.forceSend();
+      return true;
+    }
+    channel_.noteSendFailed(now_ms);
+    NODE_AIR_LOG("broadcast send failed miss=%u", channel_.misses());
+    controller_.forceSend();
+    return false;
+  }
+  channel_.noteSendFailed(now_ms);
+  NODE_AIR_LOG("send failed -> channel scan miss=%u", channel_.misses());
+  controller_.forceSend();
+  return false;
 }
 
 NodeStep NodeApplication::poll() {
@@ -136,6 +188,9 @@ NodeStep NodeApplication::poll() {
   }
 
   if (step.send_probe) {
+    broadcast_send_mode_ = false;
+    unicast_fail_streak_ = 0;
+    NODE_AIR_LOG("channel rescan probe ch=%u", step.channel);
     DecodedFrame probe;
     probe.type = PacketType::Probe;
     probe.node_id = self_;
@@ -175,19 +230,37 @@ NodeStep NodeApplication::poll() {
   }
 
   if (decision.has_packet) {
-    radio_.start(channel_.channel(), true);
-    uint8_t info[kFrameSize];
-    if (encodeInfo(self_, channel_.channel(), config_.firmware, info)) {
-      radio_.send(config_.gateway, info, kFrameSize);
+    MacAddress dest = config_.gateway;
+    if (broadcast_send_mode_) {
+      dest = broadcastAddress();
     }
-    const bool sent = radio_.send(config_.gateway, decision.frame, kFrameSize);
+    radio_.start(channel_.channel(), false);
+    char fw_label[12];
+    firmwareLabel(fw_label, sizeof(fw_label));
+    uint8_t info[kFrameSize];
+    if (encodeInfo(self_, channel_.channel(), fw_label, info)) {
+      if (!radio_.send(dest, info, kFrameSize)) {
+        handleSendFailure(now);
+        radio_.stop();
+        power_.lightSleep(config_.sample_period_ms, -1, false);
+        return NodeStep::Sampling;
+      }
+    }
+    const bool sent = radio_.send(dest, decision.frame, kFrameSize);
     if (!sent) {
-      channel_.noteSendFailed(now);
-      controller_.forceSend();
+      if (!handleSendFailure(now)) {
+        radio_.stop();
+        power_.lightSleep(config_.sample_period_ms, -1, false);
+        return NodeStep::Sampling;
+      }
       radio_.stop();
       power_.lightSleep(config_.sample_period_ms, -1, false);
       return NodeStep::Sampling;
     }
+    if (!broadcast_send_mode_) {
+      unicast_fail_streak_ = 0;
+    }
+    radio_.start(channel_.channel(), true);
     DecodedFrame sent_frame;
     if (decodeFrame(decision.frame, kFrameSize, sent_frame)) {
       channel_.noteDataSent(sent_frame.sequence, now);

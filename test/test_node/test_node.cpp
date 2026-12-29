@@ -38,6 +38,7 @@ public:
   }
   void stop() override { listening_ = false; }
   bool send(const funkmelder::MacAddress& dest, const uint8_t* data, std::size_t length) override {
+    last_dest_ = dest;
     const bool broadcast = dest.bytes[0] == 0xFF && dest.bytes[1] == 0xFF &&
                            dest.bytes[2] == 0xFF && dest.bytes[3] == 0xFF &&
                            dest.bytes[4] == 0xFF && dest.bytes[5] == 0xFF;
@@ -93,6 +94,7 @@ public:
   std::vector<uint8_t> last_;
   std::vector<uint8_t> inbox_;
   funkmelder::MacAddress from_{};
+  funkmelder::MacAddress last_dest_{};
   int sends_ = 0;
   int probe_sends_ = 0;
   bool fail_ = false;
@@ -300,6 +302,47 @@ void test_default_secret_accepts_update_command() {
   TEST_ASSERT_TRUE(env.app.otaRequested());
 }
 
+void test_broadcast_fallback_when_beacons_heard() {
+  funkmelder::NodeConfig cfg = testConfig();
+  cfg.sample_period_ms = 5;
+  cfg.heartbeat_ms = 5000;
+  cfg.rx_window_ms = 0;
+  Env env(cfg, selfMac());
+  funkmelder::DecodedFrame beacon;
+  beacon.type = funkmelder::PacketType::Beacon;
+  beacon.node_id = cfg.gateway;
+  beacon.wifi_channel = 1;
+  beacon.uptime_ms = 1;
+  uint8_t raw[funkmelder::kFrameSize];
+  TEST_ASSERT_TRUE(funkmelder::encodeFrame(beacon, raw));
+  env.radio.inbox_.assign(raw, raw + sizeof(raw));
+  TEST_ASSERT_TRUE(env.pump(80, 2));
+  env.radio.inbox_.assign(raw, raw + sizeof(raw));
+  for (int i = 0; i < 60; ++i) {
+    env.app.poll();
+    env.clock.advance(5);
+  }
+  env.inputs.levels_[0] = false;
+  env.radio.fail_unicast_ = true;
+  bool saw_broadcast = false;
+  for (int i = 0; i < 100; ++i) {
+    env.radio.inbox_.assign(raw, raw + sizeof(raw));
+    env.app.poll();
+    const funkmelder::MacAddress& dest = env.radio.last_dest_;
+  const bool bcast = dest.bytes[0] == 0xFF;
+    if (bcast && env.radio.sends_ > 2) {
+      saw_broadcast = true;
+      break;
+    }
+    env.clock.advance(10);
+  }
+  TEST_ASSERT_TRUE(saw_broadcast);
+  TEST_ASSERT_EQUAL_UINT8(1, env.app.channelAgent().channel());
+  const auto mode = env.app.channelAgent().mode();
+  TEST_ASSERT_TRUE(mode == funkmelder::ChannelMode::Locked ||
+                   mode == funkmelder::ChannelMode::WaitAck);
+}
+
 void test_failed_unicast_send_starts_channel_scan_probes() {
   funkmelder::NodeConfig cfg = testConfig();
   cfg.wifi_channel = 6;
@@ -368,6 +411,7 @@ int runTests() {
   RUN_TEST(test_unconfigured_node_discovers_gateway_before_portal);
   RUN_TEST(test_delayed_beacon_still_locks_after_radio_start);
   RUN_TEST(test_default_secret_accepts_update_command);
+  RUN_TEST(test_broadcast_fallback_when_beacons_heard);
   RUN_TEST(test_failed_unicast_send_starts_channel_scan_probes);
   RUN_TEST(test_signed_command_during_listen_opens_portal);
   return UNITY_END();
