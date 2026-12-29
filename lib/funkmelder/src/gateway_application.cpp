@@ -176,6 +176,9 @@ void GatewayApplication::poll() {
     }
     logFrame(frame, rssi, false, true);
     if (frame.type == PacketType::Info) {
+      if (frame.sequence == 0) {
+        registry_.noteSequenceRestartHint(frame.node_id);
+      }
       NodeRecord* known = registry_.findMutable(frame.node_id);
       if (known != nullptr && frame.info_text[0] != '\0') {
         char normalized[12];
@@ -223,6 +226,10 @@ void GatewayApplication::poll() {
       }
     }
     const ApplyResult result = registry_.apply(frame, rssi, clock_.millis(), feedback_);
+    if (result.restarted) {
+      logText(LogSource::Node, &frame.node_id, LogCategory::Occupancy, LogLevel::Info,
+              "Melder neu gestartet");
+    }
     if (frame.type == PacketType::Occupancy && result.accepted) {
       char text[40];
       std::snprintf(text, sizeof(text), "Belegung 0x%02x", frame.occupied_mask);
@@ -231,7 +238,22 @@ void GatewayApplication::poll() {
       logText(LogSource::Node, &frame.node_id, LogCategory::Occupancy, LogLevel::Info, "Heartbeat");
     }
     publish(result.changed_groups);
+    if (result.accepted && !result.duplicate) {
+      const NodeRecord* node = registry_.find(frame.node_id);
+      if (node != nullptr) {
+        if (result.changed_groups != 0) {
+          pushLiveOccupancy(*node, rssi, clock_.millis());
+        }
+        const std::size_t slot = nodeSlot(frame.node_id);
+        if (slot < kMaxNodes && presence_state_[slot] != 1) {
+          presence_state_[slot] = 1;
+          pushLivePresence(frame.node_id, true, clock_.millis());
+        }
+      }
+    }
   }
+
+  pollLivePresence(clock_.millis());
 
   if (beacons_.due(clock_.millis())) {
     DecodedFrame beacon;
@@ -297,10 +319,14 @@ bool GatewayApplication::forgetNode(const MacAddress& mac) {
   if (existing == nullptr) {
     return false;
   }
+  const std::size_t slot = nodeSlot(mac);
   uint8_t groups = 0;
   clearRange(existing->base_address, existing->channel_count, groups);
   if (!registry_.remove(mac)) {
     return false;
+  }
+  if (slot < kMaxNodes) {
+    presence_state_[slot] = 0;
   }
   publish(groups);
   persist();
@@ -608,6 +634,55 @@ bool GatewayApplication::importMapping(const char* json, char* error, std::size_
   registry_.restoreFeedback(feedback_);
   persist();
   return true;
+}
+
+std::size_t GatewayApplication::nodeSlot(const MacAddress& mac) const {
+  for (std::size_t i = 0; i < kMaxNodes; ++i) {
+    const NodeRecord* node = registry_.at(i);
+    if (node != nullptr && node->used && node->mac == mac) {
+      return i;
+    }
+  }
+  return kMaxNodes;
+}
+
+void GatewayApplication::pushLiveOccupancy(const NodeRecord& node, int8_t rssi, uint32_t now_ms) {
+  LiveEvent ev{};
+  ev.type = LiveEventType::Occupancy;
+  ev.mac = node.mac;
+  ev.mask = node.last_mask;
+  ev.rssi = rssi;
+  ev.vcc_mv = node.vcc_mv;
+  ev.ts_ms = now_ms;
+  live_events_.push(ev);
+}
+
+void GatewayApplication::pushLivePresence(const MacAddress& mac, bool online, uint32_t now_ms) {
+  LiveEvent ev{};
+  ev.type = LiveEventType::Presence;
+  ev.mac = mac;
+  ev.online = online;
+  ev.ts_ms = now_ms;
+  live_events_.push(ev);
+}
+
+void GatewayApplication::pollLivePresence(uint32_t now_ms) {
+  constexpr uint32_t kStaleMs = 120000;
+  for (std::size_t i = 0; i < kMaxNodes; ++i) {
+    const NodeRecord* node = registry_.at(i);
+    if (node == nullptr || !node->used) {
+      presence_state_[i] = 0;
+      continue;
+    }
+    const bool stale = node->last_seen_ms == 0 ||
+                       static_cast<uint32_t>(now_ms - node->last_seen_ms) > kStaleMs;
+    if (stale && presence_state_[i] == 1) {
+      presence_state_[i] = 2;
+      pushLivePresence(node->mac, false, now_ms);
+    } else if (!stale && presence_state_[i] == 2) {
+      presence_state_[i] = 1;
+    }
+  }
 }
 
 }  // namespace funkmelder

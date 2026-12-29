@@ -247,7 +247,8 @@ bool writeNodeArray(const NodeRegistry& registry, uint8_t gateway_channel, uint3
         !jsonEscape(node->fw_version, fw, sizeof(fw))) {
       return false;
     }
-    const NodeHealth health = nodeHealth(*node, now_ms);
+    const uint16_t gaps_hour = registry.gapCountHour(*node, now_ms);
+    const NodeHealth health = nodeHealth(*node, now_ms, 120000, gaps_hour);
     const char* health_name = health == NodeHealth::Ok     ? "ok"
                               : health == NodeHealth::Gaps ? "gaps"
                                                            : "stale";
@@ -258,10 +259,11 @@ bool writeNodeArray(const NodeRegistry& registry, uint8_t gateway_channel, uint3
         item, sizeof(item),
         "%s{\"mac\":\"%s\",\"name\":\"%s\",\"note\":\"%s\",\"fw\":\"%s\",\"base\":%u,\"channels\":%"
         "u,"
-        "\"mask\":%u,\"rssi\":%d,\"gaps\":%u,\"vcc_mv\":%u,\"wifi_channel\":%u,"
+        "\"mask\":%u,\"rssi\":%d,\"gaps\":%u,\"gaps_total\":%u,\"vcc_mv\":%u,\"wifi_channel\":%u,"
         "\"channel_mismatch\":%s,\"age_ms\":%lu,\"learned_age_ms\":%lu,\"health\":\"%s\"}",
         first ? "" : ",", mac, name, note, fw, node->base_address, node->channel_count,
-        node->last_mask, node->last_rssi, node->gap_count, node->vcc_mv, node->last_wifi_channel,
+        node->last_mask, node->last_rssi, gaps_hour, node->gap_count_total, node->vcc_mv,
+        node->last_wifi_channel,
         mismatch ? "true" : "false", static_cast<unsigned long>(age),
         static_cast<unsigned long>(node->learned_ms == 0 ? 0 : learned_age), health_name);
     if (!snprintfFits(n, sizeof(item)) || !appendRaw(out, cap, used, item)) {
@@ -371,8 +373,11 @@ std::size_t writeFeedbackJson(const FeedbackModel& feedback, char* out, std::siz
   return static_cast<std::size_t>(used);
 }
 
-NodeHealth nodeHealth(const NodeRecord& node, uint32_t now_ms, uint32_t stale_after_ms) {
-  if (node.gap_count > 0) {
+NodeHealth nodeHealth(const NodeRecord& node, uint32_t now_ms, uint32_t stale_after_ms,
+                      uint16_t gaps_hour) {
+  const uint16_t gaps =
+      gaps_hour != UINT16_MAX ? gaps_hour : node.gap_count;
+  if (gaps > 0) {
     return NodeHealth::Gaps;
   }
   if (node.last_seen_ms != 0 &&
@@ -638,7 +643,16 @@ std::size_t writeFirmwareJson(const NodeRegistry& registry, const FirmwareQueue&
     }
     first = false;
   }
-  if (!appendRaw(out, cap, used, "]}")) {
+  if (!appendRaw(out, cap, used, "]")) {
+    return 0;
+  }
+  if (fields.node_image != nullptr) {
+    used = fields.node_image->appendJson(out, cap, used);
+    if (used == 0) {
+      return 0;
+    }
+  }
+  if (!appendRaw(out, cap, used, "}")) {
     return 0;
   }
   return used;

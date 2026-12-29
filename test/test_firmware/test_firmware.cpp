@@ -2,6 +2,7 @@
 
 #include "funkmelder/firmware_queue.hpp"
 #include "funkmelder/protocol.hpp"
+#include "funkmelder/live_event.hpp"
 #include "funkmelder/status_api.hpp"
 
 #include <cstdio>
@@ -161,6 +162,32 @@ void test_encode_info_carries_firmware_label() {
   TEST_ASSERT_EQUAL_STRING("v0.2.9", frame.info_text);
 }
 
+void test_live_event_json() {
+  funkmelder::LiveEvent ev{};
+  ev.type = funkmelder::LiveEventType::Occupancy;
+  ev.mac.bytes[5] = 0x42;
+  ev.mask = 0x03;
+  ev.rssi = -55;
+  ev.vcc_mv = 3100;
+  ev.ts_ms = 99;
+  char json[160];
+  TEST_ASSERT_TRUE(funkmelder::writeLiveEventJson(ev, json, sizeof(json)) > 0);
+  TEST_ASSERT_NOT_NULL(std::strstr(json, "\"type\":\"occupancy\""));
+  TEST_ASSERT_NOT_NULL(std::strstr(json, "\"mask\":3"));
+}
+
+void test_node_image_job_json_fragment() {
+  funkmelder::NodeImageJob job;
+  job.beginGithub("v0.2.11");
+  job.setProgress(1024, 4096);
+  char json[256];
+  std::snprintf(json, sizeof(json), "{\"nodes\":[]");
+  std::size_t used = job.appendJson(json, sizeof(json), std::strlen(json));
+  TEST_ASSERT_TRUE(used > std::strlen("{\"nodes\":[]"));
+  TEST_ASSERT_NOT_NULL(std::strstr(json, "\"node_image\""));
+  TEST_ASSERT_NOT_NULL(std::strstr(json, "\"phase\":\"checking\""));
+}
+
 void test_firmware_json_lists_update_status() {
   funkmelder::NodeRegistry registry;
   TEST_ASSERT_TRUE(registry.assign(macWith(3), 4, 1, "Hof"));
@@ -194,6 +221,8 @@ int runTests() {
   RUN_TEST(test_ap_open_before_heartbeat_still_wants_update);
   RUN_TEST(test_retry_after_awaiting_timeout_sends_again_up_to_max);
   RUN_TEST(test_encode_info_carries_firmware_label);
+  RUN_TEST(test_live_event_json);
+  RUN_TEST(test_node_image_job_json_fragment);
   RUN_TEST(test_firmware_json_lists_update_status);
   return UNITY_END();
 }

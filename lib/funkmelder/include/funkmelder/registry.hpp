@@ -29,7 +29,12 @@ struct NodeRecord {
   int8_t last_rssi = 0;
   uint8_t last_mask = 0;
   uint8_t last_wifi_channel = 0;
-  uint16_t gap_count = 0;
+  uint16_t gap_count = 0;  // gaps in rolling 1h window (runtime)
+  uint16_t gap_count_total = 0;
+  uint8_t gap_hour_buckets[6]{};
+  uint8_t gap_hour_bucket_idx = 0;
+  uint32_t gap_hour_epoch_ms = 0;
+  bool sequence_restart_hint = false;
   uint16_t vcc_mv = 0;
 };
 
@@ -37,6 +42,7 @@ struct ApplyResult {
   bool accepted = false;
   bool learned = false;
   bool duplicate = false;
+  bool restarted = false;
   uint8_t changed_groups = 0;
 };
 
@@ -71,6 +77,8 @@ public:
 
   const NodeRecord* find(const MacAddress& mac) const;
   NodeRecord* findMutable(const MacAddress& mac);
+  void noteSequenceRestartHint(const MacAddress& mac);
+  uint16_t gapCountHour(const NodeRecord& node, uint32_t now_ms) const;
   const NodeRecord* at(std::size_t index) const {
     return index < kMaxNodes ? &nodes_[index] : nullptr;
   }
@@ -87,6 +95,8 @@ public:
   void clearDirty() { dirty_ = false; }
 
 private:
+  void advanceGapWindow(NodeRecord& node, uint32_t now_ms) const;
+  void recordGap(NodeRecord& node, uint32_t now_ms);
   bool overlaps(uint16_t base, uint8_t count, const NodeRecord* ignore) const;
   NodeRecord* findSlot(const MacAddress& mac);
   NodeRecord* allocateSlot();

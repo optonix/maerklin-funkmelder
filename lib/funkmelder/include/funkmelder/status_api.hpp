@@ -3,8 +3,10 @@
 #include "funkmelder/feedback_model.hpp"
 #include "funkmelder/firmware_queue.hpp"
 #include "funkmelder/mac.hpp"
+#include "funkmelder/node_image_job.hpp"
 #include "funkmelder/registry.hpp"
 
+#include <climits>
 #include <cstddef>
 #include <cstdint>
 
@@ -58,13 +60,15 @@ struct FirmwareJsonFields {
   bool image_ready = false;
   bool busy = false;
   uint32_t now_ms = 0;
+  const NodeImageJob* node_image = nullptr;
 };
 
 std::size_t writeFirmwareJson(const NodeRegistry& registry, const FirmwareQueue& queue,
                               const FirmwareJsonFields& fields, char* out, std::size_t cap);
 
 enum class NodeHealth : uint8_t { Ok, Gaps, Stale };
-NodeHealth nodeHealth(const NodeRecord& node, uint32_t now_ms, uint32_t stale_after_ms = 120000);
+NodeHealth nodeHealth(const NodeRecord& node, uint32_t now_ms, uint32_t stale_after_ms = 120000,
+                      uint16_t gaps_hour = UINT16_MAX);
 
 struct MappingNode {
   MacAddress mac{};

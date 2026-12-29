@@ -4,6 +4,7 @@
 #include "github_fetch.hpp"
 #include "funkmelder/github_release.hpp"
 #include "funkmelder/log_api.hpp"
+#include "funkmelder/live_event.hpp"
 #include "funkmelder/ota_progress.hpp"
 #include "funkmelder/status_api.hpp"
 #include "ui_gz.hpp"
@@ -17,6 +18,7 @@
 #include <esp_wifi.h>
 
 #include <cstdio>
+#include <cstring>
 
 #if !defined(FUNKMELDER_GATEWAY_WIFI)
 #include <ETH.h>
@@ -26,6 +28,43 @@ namespace funkmelder {
 namespace {
 
 constexpr std::size_t kJsonCap = 24576;
+constexpr uint32_t kSnapshotPushMs = 5000;
+
+bool pullJsonString(const char* line, const char* key, char* out, std::size_t cap) {
+  if (line == nullptr || key == nullptr || out == nullptr || cap == 0) {
+    return false;
+  }
+  char pattern[24];
+  std::snprintf(pattern, sizeof(pattern), "\"%s\":\"", key);
+  const char* start = std::strstr(line, pattern);
+  if (start == nullptr) {
+    return false;
+  }
+  start += std::strlen(pattern);
+  std::size_t i = 0;
+  while (start[i] != '\0' && start[i] != '"' && i + 1 < cap) {
+    out[i] = start[i];
+    ++i;
+  }
+  out[i] = '\0';
+  return i > 0;
+}
+
+bool pullJsonInt64(const char* line, const char* key, int64_t* value) {
+  if (line == nullptr || key == nullptr || value == nullptr) {
+    return false;
+  }
+  char pattern[24];
+  std::snprintf(pattern, sizeof(pattern), "\"%s\":", key);
+  const char* start = std::strstr(line, pattern);
+  if (start == nullptr) {
+    return false;
+  }
+  start += std::strlen(pattern);
+  char* end = nullptr;
+  *value = std::strtoll(start, &end, 10);
+  return end != start;
+}
 
 }  // namespace
 
@@ -131,13 +170,27 @@ void StatusSite::handle() {
   log_.tick(millis());
   server_.handleClient();
   ws_.loop();
-  if (ws_.connectedClients() > 0 && static_cast<uint32_t>(millis() - last_push_ms_) > 1000) {
+  flushLiveWs();
+  if (ws_.connectedClients() > 0 && static_cast<uint32_t>(millis() - last_push_ms_) > kSnapshotPushMs) {
     last_push_ms_ = millis();
     char* body = new char[kJsonCap];
     if (fillSnapshot(body, kJsonCap) > 0) {
       ws_.broadcastTXT(body);
     }
     delete[] body;
+  }
+}
+
+void StatusSite::flushLiveWs() {
+  if (ws_.connectedClients() == 0) {
+    return;
+  }
+  LiveEvent event;
+  char line[160];
+  while (app_.liveEvents().pop(event)) {
+    if (writeLiveEventJson(event, line, sizeof(line)) > 0) {
+      ws_.broadcastTXT(line);
+    }
   }
 }
 
@@ -443,6 +496,7 @@ void StatusSite::handleFirmware() {
   fields.image_ready = app_.firmwareQueue().imageReady();
   fields.busy = app_.firmwareQueue().busy();
   fields.now_ms = millis();
+  fields.node_image = &node_image_job_;
   char* body = new char[kJsonCap];
   if (writeFirmwareJson(app_.registry(), app_.firmwareQueue(), fields, body, kJsonCap) == 0) {
     delete[] body;
@@ -459,6 +513,11 @@ void StatusSite::handleNodeImageUpload() {
   }
   HTTPUpload& upload = server_.upload();
   if (upload.status == UPLOAD_FILE_START) {
+    const String version = server_.arg("version");
+    node_image_job_.beginUpload(version.length() > 0 ? version.c_str() : "unknown");
+    node_image_job_.setProgress(0, static_cast<int64_t>(upload.totalSize));
+    log_.add(millis(), LogSource::Gateway, nullptr, LogCategory::Firmware, LogLevel::Info,
+             "Knoten-Abbild: Hochladen gestartet");
     LittleFS.remove("/node.bin");
     node_image_ = LittleFS.open("/node.bin", "w");
     node_image_ok_ = static_cast<bool>(node_image_);
@@ -466,12 +525,18 @@ void StatusSite::handleNodeImageUpload() {
     if (!node_image_ok_ ||
         node_image_.write(upload.buf, upload.currentSize) != upload.currentSize) {
       node_image_ok_ = false;
+    } else {
+      node_image_job_.setProgress(static_cast<int64_t>(upload.currentSize),
+                                  static_cast<int64_t>(upload.totalSize));
     }
   } else if (upload.status == UPLOAD_FILE_END) {
     if (node_image_) {
       node_image_.close();
     }
     node_image_ok_ = node_image_ok_ && upload.totalSize > 1024;
+    if (!node_image_ok_) {
+      node_image_job_.setError("Hochladen fehlgeschlagen");
+    }
   }
 }
 
@@ -481,12 +546,18 @@ void StatusSite::handleNodeImageDone() {
     return;
   }
   if (!node_image_ok_ || !LittleFS.exists("/node.bin")) {
+    node_image_job_.setError("Abbild fehlt oder zu klein");
     server_.send(500, "text/plain; charset=utf-8", "Abbild fehlt");
     return;
   }
   const String version = server_.arg("version");
-  app_.firmwareQueue().setTargetVersion(version.length() > 0 ? version.c_str() : "unknown");
+  const char* ver = version.length() > 0 ? version.c_str() : "unknown";
+  app_.firmwareQueue().setTargetVersion(ver);
   app_.firmwareQueue().setImageReady(true);
+  node_image_job_.setPhase("saving");
+  node_image_job_.finishOk(ver);
+  log_.add(millis(), LogSource::Gateway, nullptr, LogCategory::Firmware, LogLevel::Info,
+           "Knoten-Abbild: Gespeichert");
   server_.send(200, "text/plain; charset=utf-8", "ok");
 }
 
@@ -550,6 +621,37 @@ void StatusSite::emitOtaProgress(const char* line) {
   }
 }
 
+void StatusSite::emitNodeGithubProgress(const char* line) {
+  emitOtaProgress(line);
+  if (line == nullptr || line[0] == '\0') {
+    return;
+  }
+  char phase[20]{};
+  if (!pullJsonString(line, "phase", phase, sizeof(phase))) {
+    return;
+  }
+  node_image_job_.setPhase(phase);
+  int64_t bytes = 0;
+  int64_t total = 0;
+  if (pullJsonInt64(line, "bytes", &bytes) && pullJsonInt64(line, "total", &total) && total > 0) {
+    node_image_job_.setProgress(bytes, total);
+  }
+  char err[96]{};
+  if (pullJsonString(line, "error", err, sizeof(err))) {
+    node_image_job_.setError(err);
+    return;
+  }
+  if (std::strcmp(phase, "done") == 0) {
+    char ver[24]{};
+    if (!pullJsonString(line, "version", ver, sizeof(ver))) {
+      ver[0] = '\0';
+    }
+    NodeImageJobView view{};
+    node_image_job_.view(view);
+    node_image_job_.finishOk(ver[0] != '\0' ? ver : view.version);
+  }
+}
+
 void StatusSite::endOtaProgressStream() { server_.sendContent(""); }
 
 void StatusSite::handleGatewayGithub() {
@@ -584,21 +686,30 @@ void StatusSite::handleGatewayGithub() {
 void StatusSite::handleNodeGithub() {
   const String url = server_.arg("url");
   const String version = server_.arg("version");
+  const String sha256 = server_.arg("sha256");
   if (!isAllowedGithubReleaseAssetUrl(url.c_str()) ||
       !githubReleaseAssetMatches(url.c_str(), GithubReleaseAssetKind::NodeFirmware)) {
     sendJson(400, "{\"error\":\"url\"}");
     return;
   }
+  const char* ver = version.length() > 0 ? version.c_str() : "unknown";
+  node_image_job_.beginGithub(ver);
   beginOtaProgressStream();
   char error[96]{};
   const uint32_t now = millis();
-  const char* ver = version.length() > 0 ? version.c_str() : "unknown";
   const bool ok = downloadNodeImageFromGithub(
-      url.c_str(), ver, log_, now,
-      [](void* ctx, const char* line) { static_cast<StatusSite*>(ctx)->emitOtaProgress(line); },
+      url.c_str(), ver, sha256.length() > 0 ? sha256.c_str() : nullptr, log_, now,
+      [](void* ctx, const char* line) {
+        static_cast<StatusSite*>(ctx)->emitNodeGithubProgress(line);
+      },
       this, error, sizeof(error));
   endOtaProgressStream();
   if (!ok) {
+    if (error[0] != '\0') {
+      node_image_job_.setError(error);
+    } else {
+      node_image_job_.setError("Download fehlgeschlagen");
+    }
     return;
   }
   app_.firmwareQueue().setTargetVersion(ver);

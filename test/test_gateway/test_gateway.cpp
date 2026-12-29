@@ -1,6 +1,7 @@
 #include <unity.h>
 
 #include "funkmelder/gateway_application.hpp"
+#include "funkmelder/live_event.hpp"
 #include "funkmelder/protocol.hpp"
 
 #include <cstdio>
@@ -138,6 +139,12 @@ void test_radio_occupancy_reaches_subscribed_client() {
   TEST_ASSERT_EQUAL_HEX8(0x80, udp.sent_.back().data[2]);
   TEST_ASSERT_EQUAL_HEX8(0x01, udp.sent_.back().data[5]);
   TEST_ASSERT_TRUE(store.saves_ >= 1);
+
+  funkmelder::LiveEvent live{};
+  TEST_ASSERT_TRUE(app.liveEvents().pop(live));
+  TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(funkmelder::LiveEventType::Occupancy),
+                          static_cast<uint8_t>(live.type));
+  TEST_ASSERT_EQUAL_UINT8(0x01, live.mask);
 
   funkmelder::MacAddress node = frame.node_id;
   TEST_ASSERT_TRUE(app.requestConfigMode(node));
