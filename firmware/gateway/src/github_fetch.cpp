@@ -3,6 +3,7 @@
 #include "funkmelder/event_log.hpp"
 #include "funkmelder/github_release.hpp"
 #include "funkmelder/ota_progress.hpp"
+#include "funkmelder/sha256.hpp"
 
 #include <Arduino.h>
 #include <HTTPClient.h>
@@ -11,6 +12,7 @@
 #include <WiFiClientSecure.h>
 
 #include <cstdio>
+#include <cstdlib>
 
 #include <esp_task_wdt.h>
 
@@ -52,6 +54,8 @@ bool otaWriter(const uint8_t* data, std::size_t len, void* raw) {
 struct FileWriterCtx {
   File file;
   bool ok = true;
+  Sha256Hasher hasher;
+  bool hash = false;
 };
 
 bool fileWriter(const uint8_t* data, std::size_t len, void* raw) {
@@ -64,7 +68,28 @@ bool fileWriter(const uint8_t* data, std::size_t len, void* raw) {
     ctx->ok = false;
     return false;
   }
+  if (ctx->hash) {
+    ctx->hasher.update(data, len);
+  }
   return true;
+}
+
+bool hexEq(const char* a, const uint8_t digest[32]) {
+  if (a == nullptr || a[0] == '\0') {
+    return true;
+  }
+  for (int i = 0; i < 32; ++i) {
+    char pair[3] = {a[i * 2], a[i * 2 + 1], '\0'};
+    if (pair[0] == '\0') {
+      return false;
+    }
+    char* end = nullptr;
+    const unsigned v = static_cast<unsigned>(std::strtoul(pair, &end, 16));
+    if (end == pair || v > 255 || digest[i] != static_cast<uint8_t>(v)) {
+      return false;
+    }
+  }
+  return a[64] == '\0';
 }
 
 void feedWatchdog() {
@@ -106,7 +131,7 @@ void logFirmwareError(EventLog& log, uint32_t now_ms, const char* message) {
 bool streamGithubHttps(const char* url, bool (*write_chunk)(const uint8_t* data, std::size_t len,
                                                                void* ctx),
                        void* ctx, OtaProgressEmitFn emit, void* emit_ctx, std::size_t* bytes_out,
-                       char* error, std::size_t error_cap) {
+                       char* error, std::size_t error_cap, const char* connect_phase) {
   if (bytes_out != nullptr) {
     *bytes_out = 0;
   }
@@ -122,7 +147,8 @@ bool streamGithubHttps(const char* url, bool (*write_chunk)(const uint8_t* data,
     return false;
   }
 
-  emitLine(emit, emit_ctx, "connecting", -1, -1, nullptr, nullptr);
+  emitLine(emit, emit_ctx, connect_phase != nullptr ? connect_phase : "connecting", -1, -1, nullptr,
+           nullptr);
   feedWatchdog();
 
   WiFiClientSecure* tls = new WiFiClientSecure();
@@ -293,13 +319,16 @@ bool downloadGatewayOtaFromGithub(const char* url, EventLog& log, uint32_t now_m
   return true;
 }
 
-bool downloadNodeImageFromGithub(const char* url, const char* version, EventLog& log,
-                                 uint32_t now_ms, OtaProgressEmitFn emit, void* emit_ctx,
-                                 char* error, std::size_t error_cap) {
+bool downloadNodeImageFromGithub(const char* url, const char* version, const char* sha256_hex,
+                                 EventLog& log, uint32_t now_ms, OtaProgressEmitFn emit,
+                                 void* emit_ctx, char* error, std::size_t error_cap) {
   log.add(now_ms, LogSource::Gateway, nullptr, LogCategory::Firmware, LogLevel::Info,
           "Knoten-Abbild von GitHub gestartet");
+  log.add(now_ms, LogSource::Gateway, nullptr, LogCategory::Firmware, LogLevel::Info,
+          "Knoten-Abbild: Release prüfen");
   LittleFS.remove("/node.bin");
   FileWriterCtx writer{};
+  writer.hash = sha256_hex != nullptr && sha256_hex[0] != '\0';
   writer.file = LittleFS.open("/node.bin", "w");
   if (!writer.file) {
     if (error != nullptr && error_cap > 0) {
@@ -310,8 +339,8 @@ bool downloadNodeImageFromGithub(const char* url, const char* version, EventLog&
     return false;
   }
   std::size_t bytes = 0;
-  const bool streamed =
-      streamGithubHttps(url, fileWriter, &writer, emit, emit_ctx, &bytes, error, error_cap);
+  const bool streamed = streamGithubHttps(url, fileWriter, &writer, emit, emit_ctx, &bytes, error,
+                                          error_cap, "checking");
   writer.file.close();
   if (!streamed || !writer.ok || bytes < 1024) {
     LittleFS.remove("/node.bin");
@@ -321,7 +350,28 @@ bool downloadNodeImageFromGithub(const char* url, const char* version, EventLog&
     logFirmwareError(log, now_ms, line);
     return false;
   }
-  emitLine(emit, emit_ctx, "flashing", -1, -1, nullptr, version);
+  log.add(now_ms, LogSource::Gateway, nullptr, LogCategory::Firmware, LogLevel::Info,
+          "Knoten-Abbild: Herunterladen abgeschlossen");
+  if (writer.hash) {
+    emitLine(emit, emit_ctx, "verifying", static_cast<int64_t>(bytes),
+             static_cast<int64_t>(bytes), nullptr, version);
+    log.add(now_ms, LogSource::Gateway, nullptr, LogCategory::Firmware, LogLevel::Info,
+            "Knoten-Abbild: SHA256 prüfen");
+    uint8_t digest[32];
+    writer.hasher.finish(digest);
+    if (!hexEq(sha256_hex, digest)) {
+      LittleFS.remove("/node.bin");
+      if (error != nullptr && error_cap > 0) {
+        std::snprintf(error, error_cap, "SHA256 stimmt nicht");
+      }
+      emitLine(emit, emit_ctx, "error", -1, -1, error, nullptr);
+      logFirmwareError(log, now_ms, "Knoten-Abbild: SHA256 stimmt nicht");
+      return false;
+    }
+  }
+  emitLine(emit, emit_ctx, "saving", -1, -1, nullptr, version);
+  log.add(now_ms, LogSource::Gateway, nullptr, LogCategory::Firmware, LogLevel::Info,
+          "Knoten-Abbild: Gespeichert");
   char line[96];
   std::snprintf(line, sizeof(line), "Knoten-Abbild gespeichert (%u Bytes, %s)",
                 static_cast<unsigned>(bytes), version != nullptr ? version : "?");

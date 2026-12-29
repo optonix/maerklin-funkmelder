@@ -25,6 +25,26 @@ void defaultName(const MacAddress& mac, char* out, std::size_t cap) {
   std::snprintf(out, cap, "n%02X%02X", mac.bytes[4], mac.bytes[5]);
 }
 
+constexpr uint32_t kGapBucketMs = 600000;
+constexpr uint8_t kGapBucketCount = 6;
+
+bool sequenceIsExpected(uint16_t prev, uint16_t next) {
+  return next == static_cast<uint16_t>(prev + 1);
+}
+
+bool sequenceLooksLikeRestart(uint16_t prev, uint16_t next, bool restart_hint) {
+  if (restart_hint && next <= 3) {
+    return true;
+  }
+  if (next <= 3 && prev >= 16) {
+    return true;
+  }
+  if (next < prev && static_cast<uint16_t>(prev - next) > 64) {
+    return true;
+  }
+  return false;
+}
+
 bool rangeOverlaps(const NodeRecord* nodes, std::size_t count, uint16_t base, uint8_t channels) {
   if (channels == 0 || base == 0) {
     return true;
@@ -88,6 +108,47 @@ const NodeRecord* NodeRegistry::find(const MacAddress& mac) const {
 
 NodeRecord* NodeRegistry::findMutable(const MacAddress& mac) {
   return findSlot(mac);
+}
+
+void NodeRegistry::noteSequenceRestartHint(const MacAddress& mac) {
+  NodeRecord* node = findSlot(mac);
+  if (node != nullptr) {
+    node->sequence_restart_hint = true;
+  }
+}
+
+void NodeRegistry::advanceGapWindow(NodeRecord& node, uint32_t now_ms) const {
+  if (node.gap_hour_epoch_ms == 0) {
+    node.gap_hour_epoch_ms = now_ms;
+    return;
+  }
+  while (static_cast<uint32_t>(now_ms - node.gap_hour_epoch_ms) >= kGapBucketMs) {
+    node.gap_hour_epoch_ms += kGapBucketMs;
+    node.gap_hour_bucket_idx =
+        static_cast<uint8_t>((node.gap_hour_bucket_idx + 1) % kGapBucketCount);
+    node.gap_hour_buckets[node.gap_hour_bucket_idx] = 0;
+  }
+}
+
+void NodeRegistry::recordGap(NodeRecord& node, uint32_t now_ms) {
+  advanceGapWindow(node, now_ms);
+  if (node.gap_count_total < 0xFFFF) {
+    ++node.gap_count_total;
+  }
+  uint8_t& bucket = node.gap_hour_buckets[node.gap_hour_bucket_idx];
+  if (bucket < 0xFF) {
+    ++bucket;
+  }
+}
+
+uint16_t NodeRegistry::gapCountHour(const NodeRecord& node, uint32_t now_ms) const {
+  NodeRecord scratch = node;
+  advanceGapWindow(scratch, now_ms);
+  uint16_t sum = 0;
+  for (uint8_t bucket : scratch.gap_hour_buckets) {
+    sum = static_cast<uint16_t>(sum + bucket);
+  }
+  return sum;
 }
 
 NodeRecord* NodeRegistry::allocateSlot() {
@@ -162,13 +223,20 @@ ApplyResult NodeRegistry::apply(const DecodedFrame& frame, int8_t rssi, uint32_t
     result.duplicate = true;
     return result;
   }
-  if (node->have_sequence && frame.sequence != static_cast<uint16_t>(node->last_sequence + 1)) {
-    if (node->gap_count < 0xFFFF) {
-      ++node->gap_count;
+  if (node->have_sequence && !sequenceIsExpected(node->last_sequence, frame.sequence)) {
+    if (sequenceLooksLikeRestart(node->last_sequence, frame.sequence,
+                                 node->sequence_restart_hint)) {
+      node->sequence_restart_hint = false;
+      result.restarted = true;
+    } else {
+      recordGap(*node, now_ms);
     }
+  } else {
+    node->sequence_restart_hint = false;
   }
   node->have_sequence = true;
   node->last_sequence = frame.sequence;
+  node->gap_count = gapCountHour(*node, now_ms);
 
   const uint8_t channels =
       node->channel_count < frame.channel_count ? node->channel_count : frame.channel_count;

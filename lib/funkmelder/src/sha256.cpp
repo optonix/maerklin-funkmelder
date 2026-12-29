@@ -61,6 +61,76 @@ void compress(uint32_t state[8], const uint8_t block[64]) {
 
 }  // namespace
 
+Sha256Hasher::Sha256Hasher() { reset(); }
+
+void Sha256Hasher::reset() {
+  state_[0] = 0x6a09e667;
+  state_[1] = 0xbb67ae85;
+  state_[2] = 0x3c6ef372;
+  state_[3] = 0xa54ff53a;
+  state_[4] = 0x510e527f;
+  state_[5] = 0x9b05688c;
+  state_[6] = 0x1f83d9ab;
+  state_[7] = 0x5be0cd19;
+  total_bytes_ = 0;
+  block_len_ = 0;
+  std::memset(block_, 0, sizeof(block_));
+}
+
+void Sha256Hasher::update(const uint8_t* data, std::size_t length) {
+  if (data == nullptr || length == 0) {
+    return;
+  }
+  total_bytes_ += length;
+  std::size_t offset = 0;
+  if (block_len_ > 0) {
+    const std::size_t need = 64 - block_len_;
+    const std::size_t take = length < need ? length : need;
+    std::memcpy(block_ + block_len_, data, take);
+    block_len_ += take;
+    offset += take;
+    if (block_len_ < 64) {
+      return;
+    }
+    compress(state_, block_);
+    block_len_ = 0;
+  }
+  while (offset + 64 <= length) {
+    compress(state_, data + offset);
+    offset += 64;
+  }
+  if (offset < length) {
+    block_len_ = length - offset;
+    std::memcpy(block_, data + offset, block_len_);
+  }
+}
+
+void Sha256Hasher::finish(uint8_t out[32]) {
+  uint8_t pad[64];
+  std::memset(pad, 0, sizeof(pad));
+  std::size_t remain = block_len_;
+  if (remain > 0) {
+    std::memcpy(pad, block_, remain);
+  }
+  pad[remain++] = 0x80;
+  if (remain > 56) {
+    compress(state_, pad);
+    std::memset(pad, 0, sizeof(pad));
+    remain = 0;
+  }
+  const uint64_t bits = total_bytes_ * 8u;
+  for (int i = 0; i < 8; ++i) {
+    pad[63 - i] = static_cast<uint8_t>(bits >> (8 * i));
+  }
+  compress(state_, pad);
+  for (int i = 0; i < 8; ++i) {
+    out[i * 4] = static_cast<uint8_t>(state_[i] >> 24);
+    out[i * 4 + 1] = static_cast<uint8_t>(state_[i] >> 16);
+    out[i * 4 + 2] = static_cast<uint8_t>(state_[i] >> 8);
+    out[i * 4 + 3] = static_cast<uint8_t>(state_[i]);
+  }
+}
+
 void sha256(const uint8_t* data, std::size_t length, uint8_t out[32]) {
   uint32_t state[8] = {0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
                        0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19};

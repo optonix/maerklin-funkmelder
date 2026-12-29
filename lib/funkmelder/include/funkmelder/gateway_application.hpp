@@ -4,6 +4,7 @@
 #include "funkmelder/config.hpp"
 #include "funkmelder/event_log.hpp"
 #include "funkmelder/feedback_model.hpp"
+#include "funkmelder/live_event.hpp"
 #include "funkmelder/firmware_queue.hpp"
 #include "funkmelder/ports.hpp"
 #include "funkmelder/registry.hpp"
@@ -66,8 +67,14 @@ public:
 
   void noteEspNowTxResult(const MacAddress& dest, bool ok, uint32_t now_ms);
   void noteRxOverflow(uint32_t overflow_total, uint32_t now_ms);
+  LiveEventQueue& liveEvents() { return live_events_; }
+  const LiveEventQueue& liveEvents() const { return live_events_; }
 
 private:
+  void pushLiveOccupancy(const NodeRecord& node, int8_t rssi, uint32_t now_ms);
+  void pushLivePresence(const MacAddress& mac, bool online, uint32_t now_ms);
+  void pollLivePresence(uint32_t now_ms);
+  std::size_t nodeSlot(const MacAddress& mac) const;
   void logFrame(const DecodedFrame& frame, int8_t rssi, bool outbound, bool send_ok);
   void logText(LogSource src, const MacAddress* mac, LogCategory cat, LogLevel lvl,
                const char* message);
@@ -101,6 +108,8 @@ private:
   RadioOrder orders_[8]{};
   Candidate candidates_[12]{};
   FirmwareQueue firmware_{};
+  LiveEventQueue live_events_{};
+  uint8_t presence_state_[kMaxNodes]{};
   // 2 + 160 * 70 = 11202 bytes. Keep this off the Arduino loopTask stack
   // (8 KB on ESP32); GatewayApplication itself is heap-allocated.
   uint8_t registry_blob_[kRegistryStoreBytes]{};

@@ -96,8 +96,13 @@ dialog::backdrop { background: rgba(0,0,0,.45); }
 .ota-panel.error { border-color: var(--bad); background: color-mix(in srgb, var(--bad) 6%, var(--card)); }
 .ota-message { font-size: 16px; font-weight: 600; margin: 8px 0 10px; }
 .ota-meta { font-size: 13px; }
+.fw-ota-slot.has-ota { min-height: 5.5rem; }
+.ota-panel.hidden { display: none; }
+.status-line { min-height: 1.45em; margin: 0; }
+.status-line.ok { color: var(--free); }
+.status-line.warn { color: var(--bad); }
 button:disabled { opacity: 0.55; cursor: not-allowed; }
-.toast { position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%); background: var(--ink); color: var(--bg); padding: 10px 14px; border-radius: 12px; display: none; }
+.toast { position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%); background: var(--ink); color: var(--bg); padding: 10px 14px; border-radius: 12px; display: none; z-index: 20; pointer-events: none; }
 .log-table, .log-table th, .log-table td, .log-scroll, #log-body {
   -webkit-user-select: text;
   user-select: text;
@@ -171,6 +176,17 @@ const logModeLabels = { off: "Aus", compact: "Kompakt", verbose: "Ausführlich" 
 let releaseInfo = null;
 let firmwareInfo = null;
 let fwOta = null;
+let nodeOtaMemorial = {};
+let firmwareShellReady = false;
+let learnShellReady = false;
+let dashShellReady = false;
+let nodeShellReady = false;
+let nodeShellMac = "";
+let nodeCheckSeq = 0;
+let nodeCheckTimer = null;
+let wsConnected = false;
+let pollFallbackTimer = null;
+const OTA_MEMORIAL_MS = 600000;
 document.querySelectorAll("nav button").forEach(b => b.onclick = () => { location.hash = hashes[b.dataset.go]; });
 window.addEventListener("hashchange", () => { route = fromHash[location.hash] || "dash"; selected = ""; setupLogTimer(); paint(); });
 route = fromHash[location.hash] || "dash";
@@ -278,22 +294,25 @@ function card(node) {
 }
 function paint() {
   document.querySelectorAll("nav button").forEach(b => b.classList.toggle("active", b.dataset.go === route));
-  if (!snap) { app.innerHTML = "<p>Verbinde …</p>"; return; }
+  if (!snap) {
+    app.innerHTML = "<p>Verbinde …</p>";
+    firmwareShellReady = false; learnShellReady = false; dashShellReady = false;
+    nodeShellReady = false; nodeShellMac = "";
+    return;
+  }
+  if (route !== "firmware") firmwareShellReady = false;
+  if (route !== "learn") learnShellReady = false;
+  if (route !== "dash") dashShellReady = false;
+  if (route !== "node") { nodeShellReady = false; nodeShellMac = ""; }
   if (route === "dash") paintDash();
   else if (route === "learn") paintLearn();
   else if (route === "map") paintMap();
-  else if (route === "firmware") {
-    if (firmwareOtaBusy() && $("#fw-firmware-root")) {
-      syncFwOtaPanel();
-      return;
-    }
-    paintFirmware();
-  }
+  else if (route === "firmware") paintFirmware();
   else if (route === "log") {
     if ($("#log-shell")) updateLogTable();
     else mountLogShell();
   }
-  else if (route === "node") paintNode();
+  else if (route === "node") paintNodeDetail();
   else paintSettings();
 }
 function formatUptime(ms) {
@@ -321,10 +340,75 @@ function formBusy() {
 }
 function firmwareOtaBusy() { return !!(fwOta && fwOta.active); }
 function skipFirmwarePaint() { return route === "firmware" && (firmwareOtaBusy() || formBusy()); }
+function formatClockTime(ms) {
+  return new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+}
+async function withButtonFeedback(btn, work) {
+  if (!btn || btn.disabled) return;
+  const label = btn.dataset.label || btn.textContent;
+  if (!btn.dataset.label) btn.dataset.label = label;
+  btn.disabled = true;
+  btn.textContent = "Läuft …";
+  try { await work(); } catch (e) { toast(e.message); throw e; }
+  finally {
+    if (btn.isConnected) {
+      btn.textContent = btn.dataset.label || label;
+      btn.disabled = false;
+    }
+  }
+}
+function nodeFirmwareOtaLine(n, targetVer) {
+  const mac = n.mac;
+  const success = n.status === "done" || n.ota_phase === "success";
+  const error = n.status === "error" || n.ota_phase === "failed" || n.ota_phase === "error";
+  if (n.status === "updating" || n.status === "queued") delete nodeOtaMemorial[mac];
+  let m = nodeOtaMemorial[mac];
+  if (success && (!m || m.kind !== "success")) {
+    nodeOtaMemorial[mac] = {
+      kind: "success",
+      at: Date.now(),
+      version: (n.fw && n.fw !== "unbekannt") ? n.fw : (targetVer || "–"),
+      durationSec: Math.max(1, Math.round((Number(n.elapsed_ms) || 0) / 1000))
+    };
+    m = nodeOtaMemorial[mac];
+  }
+  if (error && (!m || m.kind !== "error")) {
+    nodeOtaMemorial[mac] = {
+      kind: "error",
+      at: Date.now(),
+      message: n.error || (n.ota_detail || "Fehler").replace(/^Fehler:\s*/i, ""),
+      durationSec: Math.round((Number(n.elapsed_ms) || 0) / 1000)
+    };
+    m = nodeOtaMemorial[mac];
+  }
+  if (m && Date.now() - m.at > OTA_MEMORIAL_MS) {
+    delete nodeOtaMemorial[mac];
+    m = null;
+  }
+  if (m && m.kind === "success") {
+    return `Aktualisiert auf ${m.version} um ${formatClockTime(m.at)}, Dauer ${m.durationSec} s`;
+  }
+  if (m && m.kind === "error") {
+    const dur = m.durationSec > 0 ? `, Dauer ${m.durationSec} s` : "";
+    return `Fehler um ${formatClockTime(m.at)}: ${m.message}${dur}`;
+  }
+  return (n.ota_detail || statusLabel(n.status)) + nodeAirLabel(n);
+}
 function fwKb(n) { return (n / 1024).toFixed(0); }
 function fwElapsedSec() {
   return fwOta && fwOta.startedAt ? Math.max(0, Math.floor((Date.now() - fwOta.startedAt) / 1000)) : 0;
 }
+const FW_OTA_PHASE_LABEL = {
+  checking: "Release prüfen",
+  connecting: "Release prüfen",
+  downloading: "Herunterladen",
+  verifying: "SHA256 prüfen",
+  saving: "Gespeichert",
+  flashing: "Verarbeiten",
+  rebooting: "Neustart",
+  done: "Fertig",
+  error: "Fehler"
+};
 function applyFwOtaPhase(obj) {
   if (!fwOta || !obj || !obj.phase) return;
   fwOta.phase = obj.phase;
@@ -332,25 +416,36 @@ function applyFwOtaPhase(obj) {
   fwOta.error = obj.error || null;
   const bytes = Number(obj.bytes) || 0;
   const total = Number(obj.total) || 0;
-  fwOta.indeterminate = obj.phase === "connecting" || obj.phase === "rebooting" ||
-    obj.phase === "flashing" || (obj.phase === "downloading" && !(total > 0));
+  const nodeJob = fwOta.kind === "node";
+  fwOta.indeterminate = obj.phase === "connecting" || obj.phase === "checking" || obj.phase === "rebooting" ||
+    obj.phase === "flashing" || obj.phase === "verifying" || obj.phase === "saving" ||
+    (obj.phase === "downloading" && !(total > 0));
   if (total > 0 && bytes >= 0) fwOta.pct = Math.min(100, Math.round((100 * bytes) / total));
   else if (obj.phase === "done") fwOta.pct = 100;
   else fwOta.pct = 0;
   if (obj.phase === "error") {
-    fwOta.message = "Fehler: " + (obj.error || "Unbekannt");
+    fwOta.message = obj.error || "Unbekannter Fehler";
     fwOta.active = false;
-  } else if (obj.phase === "connecting") fwOta.message = "Verbinde mit GitHub …";
-  else if (obj.phase === "downloading") {
+    fwOta.canRetry = fwOta.kind === "node";
+  } else if (obj.phase === "checking" || obj.phase === "connecting") {
+    fwOta.message = nodeJob ? "Release wird geprüft …" : "Verbinde mit GitHub …";
+  } else if (obj.phase === "downloading") {
+    const verb = nodeJob ? "Lade Knoten-Abbild herunter" : "Lade Firmware herunter";
     fwOta.message = total > 0
-      ? `Lade Firmware herunter … ${fwOta.pct} % (${fwKb(bytes)} / ${fwKb(total)} KB)`
-      : `Lade Firmware herunter … ${fwKb(bytes)} KB (${fwElapsedSec()} s)`;
-  } else if (obj.phase === "flashing") fwOta.message = "Verarbeite & flashe …";
-  else if (obj.phase === "rebooting") fwOta.message = `Gateway startet neu … (${fwElapsedSec()} s)`;
-  else if (obj.phase === "done") {
+      ? `${verb} … ${fwOta.pct} % (${fwKb(bytes)} / ${fwKb(total)} KB)`
+      : `${verb} … ${fwKb(bytes)} KB (${fwElapsedSec()} s)`;
+  } else if (obj.phase === "verifying") {
+    fwOta.message = "Prüfe SHA256 …";
+  } else if (obj.phase === "saving") {
+    fwOta.message = "Speichere Knoten-Abbild …";
+  } else if (obj.phase === "flashing") {
+    fwOta.message = nodeJob ? "Speichere Knoten-Abbild …" : "Verarbeite & flashe …";
+  } else if (obj.phase === "rebooting") {
+    fwOta.message = `Gateway startet neu … (${fwElapsedSec()} s)`;
+  } else if (obj.phase === "done") {
     fwOta.message = fwOta.targetVersion
-      ? `Erfolgreich aktualisiert auf ${fwOta.targetVersion}!`
-      : "Firmware-Update abgeschlossen!";
+      ? (nodeJob ? `Knoten-Abbild ${fwOta.targetVersion} bereit` : `Erfolgreich aktualisiert auf ${fwOta.targetVersion}!`)
+      : (nodeJob ? "Knoten-Abbild gespeichert" : "Firmware-Update abgeschlossen!");
     fwOta.pct = 100;
     fwOta.indeterminate = false;
   }
@@ -358,26 +453,45 @@ function applyFwOtaPhase(obj) {
 }
 function syncFwOtaPanel() {
   const panel = $("#fw-ota-panel");
+  const slot = $("#fw-ota-slot");
   if (!panel || !fwOta) return;
-  panel.style.display = "block";
+  const hide = fwOta.phase === "done" && !fwOta.active;
+  panel.classList.toggle("hidden", hide);
+  if (slot) slot.classList.toggle("has-ota", !hide);
   panel.classList.toggle("error", fwOta.phase === "error");
   const msg = $("#fw-ota-msg");
   const meta = $("#fw-ota-meta");
   const bar = $("#fw-ota-bar");
   const fill = $("#fw-ota-fill");
-  if (msg) msg.textContent = fwOta.message || "Firmware-Update …";
-  if (meta) meta.textContent = fwOta.phase === "error" ? "" : `Phase: ${fwOta.phase} · ${fwElapsedSec()} s`;
+  const retry = $("#fw-ota-retry");
+  if (msg) msg.textContent = fwOta.phase === "error" ? ("Fehler: " + (fwOta.message || "Unbekannt")) : (fwOta.message || "Firmware-Update …");
+  const phaseLabel = FW_OTA_PHASE_LABEL[fwOta.phase] || fwOta.phase;
+  if (meta) meta.textContent = fwOta.phase === "error" ? "" : `Phase: ${phaseLabel} · ${fwElapsedSec()} s`;
   if (bar && fill) {
     bar.classList.toggle("indeterminate", !!fwOta.indeterminate);
     fill.style.width = fwOta.indeterminate ? "40%" : fwOta.pct + "%";
   }
+  if (retry) retry.style.display = fwOta.phase === "error" && fwOta.kind === "node" ? "inline-block" : "none";
   setFirmwareControlsDisabled(firmwareOtaBusy());
+}
+function applyNodeImageJobFromApi(info) {
+  const job = info && info.node_image;
+  if (!job || !job.phase || job.phase === "idle") return;
+  if (fwOta && fwOta.streamOwned) return;
+  if (!fwOta || !fwOta.active) beginFwOta("node");
+  applyFwOtaPhase({ phase: job.phase, bytes: job.bytes, total: job.total, error: job.error, version: job.version });
+  fwOta.active = !!job.active;
+  fwOta.canRetry = !!job.can_retry;
+  if (job.phase === "done" && !job.active) {
+    fwOta.active = false;
+    syncFwOtaPanel();
+  }
 }
 function setFirmwareControlsDisabled(disabled) {
   app.querySelectorAll("#gw-gh,#gw-local,#node-gh,#node-local,#all,.upd").forEach(b => { b.disabled = disabled; });
 }
 function beginFwOta(kind) {
-  fwOta = { active: true, kind, phase: "start", message: "Firmware-Update wird vorbereitet …", pct: 0, indeterminate: true, startedAt: Date.now(), error: null };
+  fwOta = { active: true, kind, phase: "start", message: "Firmware-Update wird vorbereitet …", pct: 0, indeterminate: true, startedAt: Date.now(), error: null, streamOwned: false, canRetry: false };
   syncFwOtaPanel();
 }
 async function readNdjsonStream(res, onEvent) {
@@ -412,8 +526,13 @@ async function postGithubOta(path, fields) {
     const t = await res.text();
     throw new Error(t || `HTTP ${res.status}`);
   }
+  if (fwOta) fwOta.streamOwned = true;
   let last = null;
-  await readNdjsonStream(res, ev => { last = ev; applyFwOtaPhase(ev); });
+  try {
+    await readNdjsonStream(res, ev => { last = ev; applyFwOtaPhase(ev); });
+  } finally {
+    if (fwOta) fwOta.streamOwned = false;
+  }
   if (last && last.phase === "error") throw new Error(last.error || "Update fehlgeschlagen");
   return last;
 }
@@ -593,92 +712,381 @@ function setupLogTimer() {
   logTimer = null;
   if (route === "log" && logRefresh) logTimer = setInterval(() => refreshLog(false), 2000);
 }
-function paintDash() {
-  const q = query.toLowerCase();
-  const nodes = (snap.nodes || []).filter(n => !q || (n.name + n.note + n.mac).toLowerCase().includes(q));
-  app.innerHTML = `<div class="row"><input id="q" placeholder="Suchen nach Name, Ort oder MAC" value="${esc(query)}"><span class="muted">${nodes.length} Knoten · Kanal ${snap.gateway_channel} · ${esc(snap.firmware || "")}</span></div>
-    <div class="cards">${nodes.map(card).join("") || "<p class=muted>Noch keine Knoten. Unter Lernen erscheinen neue Melder.</p>"}</div>`;
-  $("#q").oninput = (e) => { query = e.target.value; const pos = e.target.selectionStart; paintDash(); $("#q").focus(); $("#q").setSelectionRange(pos, pos); };
-  app.querySelectorAll(".card").forEach(el => el.onclick = () => { selected = el.dataset.mac; route = "node"; paint(); });
+function findSnapNode(mac) {
+  return (snap.nodes || []).find(n => n.mac === mac);
 }
-function paintNode() {
-  const node = (snap.nodes || []).find(n => n.mac === selected);
-  if (!node) { route = "dash"; paint(); return; }
-  app.innerHTML = `<article class="panel form">
-    <h2>${esc(node.name || node.mac)}</h2>
-    <div class="lamps">${lamps(node)}</div>
-    <label>Name<input id="name" value="${esc(node.name)}"></label>
-    <label>Ort / Gleis<input id="note" value="${esc(node.note)}"></label>
+function nodeStatsLine(node) {
+  return `Firmware ${node.fw || "unbekannt"} · ${node.rssi} dBm · ${volts(node.vcc_mv)} · ${age(node.age_ms)} · Lücken (1 h) ${node.gaps}${node.gaps_total != null ? ` · seit Gateway-Start ${node.gaps_total}` : ""}`;
+}
+function scheduleNodeAddressCheck() {
+  if (nodeCheckTimer) clearTimeout(nodeCheckTimer);
+  nodeCheckTimer = setTimeout(runNodeAddressCheck, 280);
+}
+async function runNodeAddressCheck() {
+  const fit = $("#fit");
+  const baseEl = $("#base");
+  const chEl = $("#ch");
+  if (!fit || !baseEl || !chEl || !nodeShellMac) return;
+  const seq = ++nodeCheckSeq;
+  const base = baseEl.value;
+  const channels = chEl.value;
+  try {
+    const r = await api("/api/check", { mac: nodeShellMac, base, channels });
+    if (seq !== nodeCheckSeq) return;
+    fit.textContent = r.ok ? "Adressblock ist frei." : "Konflikt: " + (r.error || "belegt");
+    fit.classList.toggle("ok", !!r.ok);
+    fit.classList.toggle("warn", !r.ok);
+  } catch (e) {
+    if (seq !== nodeCheckSeq) return;
+    fit.textContent = e.message || "Prüfung fehlgeschlagen";
+    fit.classList.remove("ok");
+    fit.classList.add("warn");
+  }
+}
+function mountNodeShell(node) {
+  if ($("#node-shell") && nodeShellMac === node.mac) { nodeShellReady = true; return; }
+  nodeShellMac = node.mac;
+  nodeShellReady = false;
+  app.innerHTML = `<article class="panel form" id="node-shell" data-mac="${esc(node.mac)}">
+    <h2 id="node-title"></h2>
+    <div class="lamps" id="node-lamps"></div>
+    <label>Name<input id="name" autocomplete="off"></label>
+    <label>Ort / Gleis<input id="note" autocomplete="off"></label>
     <div class="row">
-      <label>Eingänge<select id="ch">${[1,2,3,4].map(n => `<option${n===node.channels?" selected":""}>${n}</option>`).join("")}</select></label>
-      <label>R-BUS-Start<input id="base" type="number" min="1" max="160" value="${node.base}"></label>
+      <label>Eingänge<select id="ch">${[1, 2, 3, 4].map(n => `<option value="${n}">${n}</option>`).join("")}</select></label>
+      <label>R-BUS-Start<input id="base" type="number" min="1" max="160"></label>
     </div>
-    <p class="muted" id="fit"></p>
-    <div class="row">
+    <p class="muted status-line" id="fit">&nbsp;</p>
+    <div class="row" id="node-actions">
       <button class="primary" id="save" type="button">Speichern</button>
       <button id="cfg" type="button">Konfigurationsmodus starten</button>
       <button id="ota" type="button">Firmware-Update</button>
       <button class="danger" id="del" type="button">Entfernen</button>
     </div>
-    <p class="muted">Firmware ${esc(node.fw || "unbekannt")} · ${node.rssi} dBm · ${volts(node.vcc_mv)} · ${age(node.age_ms)} · Lücken ${node.gaps}</p>
+    <p class="muted" id="node-stats"></p>
   </article>`;
-  const check = async () => {
-    const base = $("#base").value, channels = $("#ch").value;
-    try {
-      const r = await api("/api/check", { mac: node.mac, base, channels });
-      $("#fit").textContent = r.ok ? "Adressblock ist frei." : "Konflikt: " + (r.error || "belegt");
-    } catch (e) { $("#fit").textContent = e.message; }
-  };
-  $("#base").oninput = check; $("#ch").onchange = check; check();
-  $("#save").onclick = async () => {
-    try {
-      await api("/api/meta", { mac: node.mac, name: $("#name").value, note: $("#note").value });
-      await api("/api/nodes", { mac: node.mac, base: $("#base").value, channels: $("#ch").value, name: $("#name").value });
-      if (String($("#ch").value) !== String(node.channels)) await api("/api/channels", { mac: node.mac, channels: $("#ch").value });
-      toast("Gespeichert");
-      await refresh();
-    } catch (e) { toast(e.message); }
-  };
-  $("#cfg").onclick = async () => { try { await api("/api/config", { mac: node.mac }); toast("Befehl unterwegs. Der Knoten öffnet das Portal beim nächsten Kontakt."); } catch (e) { toast(e.message); } };
-  $("#ota").onclick = async () => {
-    try {
-      await api("/api/config", { mac: node.mac });
-      toast("Konfigmodus angefordert. Danach das WLAN Funkmelder-XXXX öffnen und die .bin dort laden. Das Fenster bleibt 5 Minuten.");
-    } catch (e) { toast(e.message); }
-  };
-  $("#del").onclick = async () => {
-    if (!confirm("Knoten aus dem Gateway nehmen?")) return;
-    try { await api("/api/nodes", { mac: node.mac, forget: "1" }); route = "dash"; toast("Entfernt"); await refresh(); } catch (e) { toast(e.message); }
-  };
+  if (!app.dataset.nodeClickBound) {
+    app.dataset.nodeClickBound = "1";
+    app.addEventListener("click", onNodeDelegatedClick);
+  }
+  $("#base").addEventListener("input", scheduleNodeAddressCheck);
+  $("#ch").addEventListener("change", scheduleNodeAddressCheck);
+  nodeShellReady = true;
+  syncNodeView(node, true);
 }
-function paintLearn() {
-  const left = snap.learn_remaining_ms;
-  const clock = left === 4294967295 ? "dauerhaft an" : left ? Math.floor(left / 60000) + " min " + Math.floor((left % 60000) / 1000) + " s" : "aus";
-  const fresh = (snap.nodes || []).filter(n => n.learned_age_ms && n.learned_age_ms < 600000);
-  app.innerHTML = `<article class="panel">
-    <h2>Lernmodus ${snap.learn ? "an" : "aus"}</h2>
-    <p>Countdown: <strong>${clock}</strong>. Neue Melder werden nur angezeigt, solange der Modus an ist. Nachbarn ohne Klick bleiben draußen.</p>
-    <div class="row"><button class="primary" id="on" type="button">Einschalten</button><button id="off" type="button">Ausschalten</button></div>
+function syncNodeView(node, forceFields) {
+  if (!node || node.mac !== nodeShellMac) return;
+  const title = $("#node-title");
+  if (title) title.textContent = node.name || node.mac;
+  const lampsEl = $("#node-lamps");
+  if (lampsEl) lampsEl.innerHTML = lamps(node);
+  const stats = $("#node-stats");
+  if (stats) stats.textContent = nodeStatsLine(node);
+  const setIfIdle = (el, value, asString) => {
+    if (!el) return;
+    if (!forceFields && document.activeElement === el) return;
+    const next = asString ? String(value) : value;
+    if (el.value !== next) el.value = next;
+  };
+  setIfIdle($("#name"), node.name || "", true);
+  setIfIdle($("#note"), node.note || "", true);
+  setIfIdle($("#base"), node.base, true);
+  setIfIdle($("#ch"), node.channels, true);
+  if (forceFields) scheduleNodeAddressCheck();
+}
+function paintNodeDetail() {
+  const node = findSnapNode(selected);
+  if (!node) { route = "dash"; paint(); return; }
+  if (!nodeShellReady || nodeShellMac !== node.mac || !$("#node-shell")) mountNodeShell(node);
+  else syncNodeView(node, false);
+}
+async function onNodeDelegatedClick(ev) {
+  if (route !== "node") return;
+  const btn = ev.target.closest("button");
+  if (!btn || !$("#node-shell")?.contains(btn)) return;
+  const node = findSnapNode(nodeShellMac);
+  if (!node) return;
+  if (btn.id === "save") {
+    try {
+      await withButtonFeedback(btn, async () => {
+        await api("/api/meta", { mac: node.mac, name: $("#name").value, note: $("#note").value });
+        await api("/api/nodes", { mac: node.mac, base: $("#base").value, channels: $("#ch").value, name: $("#name").value });
+        if (String($("#ch").value) !== String(node.channels)) await api("/api/channels", { mac: node.mac, channels: $("#ch").value });
+        toast("Gespeichert");
+        await refresh();
+      });
+    } catch (e) {}
+    return;
+  }
+  if (btn.id === "cfg") {
+    try { await withButtonFeedback(btn, async () => { await api("/api/config", { mac: node.mac }); toast("Befehl unterwegs. Der Knoten öffnet das Portal beim nächsten Kontakt."); }); } catch (e) {}
+    return;
+  }
+  if (btn.id === "ota") {
+    try {
+      await withButtonFeedback(btn, async () => {
+        await api("/api/config", { mac: node.mac });
+        toast("Konfigmodus angefordert. Danach das WLAN Funkmelder-XXXX öffnen und die .bin dort laden. Das Fenster bleibt 5 Minuten.");
+      });
+    } catch (e) {}
+    return;
+  }
+  if (btn.id === "del") {
+    if (!confirm("Knoten aus dem Gateway nehmen?")) return;
+    try {
+      await withButtonFeedback(btn, async () => {
+        await api("/api/nodes", { mac: node.mac, forget: "1" });
+        route = "dash";
+        toast("Entfernt");
+        await refresh();
+      });
+    } catch (e) {}
+  }
+}
+function syncDashNodeCard(node) {
+  const list = $("#dash-cards");
+  if (!list) return;
+  let el = list.querySelector(`[data-mac="${CSS.escape(node.mac)}"]`);
+  if (!el) {
+    syncDashView();
+    return;
+  }
+  const h2 = el.querySelector("h2");
+  if (h2) h2.textContent = node.name || node.mac;
+  const lampsEl = el.querySelector(".lamps");
+  if (lampsEl) lampsEl.innerHTML = lamps(node);
+  const meta = el.querySelector(".meta");
+  if (meta) {
+    meta.innerHTML = `<span>${node.rssi} dBm</span><span>${volts(node.vcc_mv)}</span>
+      <span>${esc(node.fw || "–")}</span><span>${age(node.age_ms)}</span>
+      <span class="pill ${esc(node.health)}">${node.health === "ok" ? "in Ordnung" : node.health === "gaps" ? "Lücken " + node.gaps : "still"}</span>
+      <span>R-BUS ${node.base}${node.channels > 1 ? "–" + (node.base + node.channels - 1) : ""}</span>`;
+  }
+}
+function mountDashShell() {
+  if ($("#dash-root")) { dashShellReady = true; return; }
+  app.innerHTML = `<div id="dash-root"><div class="row">
+    <input id="dash-q" placeholder="Suchen nach Name, Ort oder MAC">
+    <span class="muted" id="dash-meta"></span></div>
+    <div class="cards" id="dash-cards"></div>
+    <p class="muted" id="dash-empty" style="display:none">Noch keine Knoten. Unter Lernen erscheinen neue Melder.</p></div>`;
+  $("#dash-q").value = query;
+  $("#dash-q").oninput = (e) => {
+    query = e.target.value;
+    const pos = e.target.selectionStart;
+    syncDashView();
+    const q = $("#dash-q");
+    if (q) { q.focus(); q.setSelectionRange(pos, pos); }
+  };
+  if (!app.dataset.dashClickBound) {
+    app.dataset.dashClickBound = "1";
+    app.addEventListener("click", ev => {
+      if (route !== "dash") return;
+      const card = ev.target.closest("#dash-cards .card");
+      if (!card) return;
+      selected = card.dataset.mac;
+      route = "node";
+      paint();
+    });
+  }
+  dashShellReady = true;
+}
+function syncDashView() {
+  mountDashShell();
+  const q = query.toLowerCase();
+  const nodes = (snap.nodes || []).filter(n => !q || (n.name + n.note + n.mac).toLowerCase().includes(q));
+  const meta = $("#dash-meta");
+  if (meta) meta.textContent = `${nodes.length} Knoten · Kanal ${snap.gateway_channel} · ${snap.firmware || ""}`;
+  const list = $("#dash-cards");
+  const empty = $("#dash-empty");
+  if (!list) return;
+  const macs = new Set(nodes.map(n => n.mac));
+  list.querySelectorAll("[data-mac]").forEach(el => { if (!macs.has(el.dataset.mac)) el.remove(); });
+  nodes.forEach(n => {
+    if (!list.querySelector(`[data-mac="${CSS.escape(n.mac)}"]`)) {
+      const article = document.createElement("article");
+      article.className = "card" + (n.learned_age_ms && n.learned_age_ms < 600000 ? " fresh" : "");
+      article.dataset.mac = n.mac;
+      article.innerHTML = `<h2>${esc(n.name || n.mac)}</h2>
+        <div class="muted">${esc(n.note || "Kein Ort hinterlegt")} · ${esc(n.mac)}</div>
+        <div class="lamps"></div><div class="meta"></div>`;
+      list.appendChild(article);
+    }
+    syncDashNodeCard(n);
+    const card = list.querySelector(`[data-mac="${CSS.escape(n.mac)}"]`);
+    if (card) card.classList.toggle("fresh", !!(n.learned_age_ms && n.learned_age_ms < 600000));
+  });
+  if (empty) empty.style.display = nodes.length ? "none" : "block";
+}
+function paintDash() {
+  mountDashShell();
+  syncDashView();
+}
+function applyOccupancyEvent(ev) {
+  if (!snap || !ev.mac) return;
+  const node = findSnapNode(ev.mac);
+  if (!node) return;
+  if (ev.mask != null) node.mask = ev.mask;
+  if (ev.rssi != null) node.rssi = ev.rssi;
+  if (ev.vcc_mv != null) node.vcc_mv = ev.vcc_mv;
+  node.age_ms = 0;
+  if (route === "dash" && dashShellReady) syncDashNodeCard(node);
+  if (route === "node" && selected === ev.mac && $("#node-shell")) syncNodeView(node, false);
+  if (route === "map" && $("#map-grid")) syncMapView();
+}
+function applyPresenceEvent(ev) {
+  const node = findSnapNode(ev.mac);
+  if (!node) return;
+  node.health = ev.online ? (node.gaps > 0 ? "gaps" : "ok") : "stale";
+  if (route === "dash" && dashShellReady) syncDashNodeCard(node);
+}
+function applyWsPayload(data) {
+  if (!data) return;
+  if (data.type === "occupancy") { applyOccupancyEvent(data); return; }
+  if (data.type === "presence") { applyPresenceEvent(data); return; }
+  if (Array.isArray(data.nodes)) {
+    snap = data;
+    refreshRouteInPlace();
+  }
+}
+function refreshRouteInPlace() {
+  if (route === "log") {
+    if ($("#log-body") && !formBusy()) updateLogTable();
+    return;
+  }
+  if (route === "firmware" && $("#fw-firmware-root")) {
+    if (firmwareOtaBusy()) syncFwOtaPanel();
+    else if (!formBusy()) { loadFirmware().then(() => { applyNodeImageJobFromApi(firmwareInfo); syncFirmwareView(); }); }
+    return;
+  }
+  if (route === "learn" && $("#learn-root") && !formBusy()) syncLearnView();
+  else if (route === "dash" && dashShellReady) syncDashView();
+  else if (route === "node" && $("#node-shell") && !formBusy()) {
+    const node = findSnapNode(selected);
+    if (node) syncNodeView(node, false);
+    else { route = "dash"; paint(); }
+  }
+  else if (route === "map" && $("#map-grid")) syncMapView();
+  else if (route !== "node" && route !== "firmware" && route !== "learn") paint();
+}
+function mountLearnShell() {
+  if ($("#learn-root")) { learnShellReady = true; return; }
+  app.innerHTML = `<div id="learn-root"><article class="panel">
+    <h2>Lernmodus <span id="learn-state">aus</span></h2>
+    <p>Countdown: <strong id="learn-clock">aus</strong>. Neue Melder werden nur angezeigt, solange der Modus an ist. Nachbarn ohne Klick bleiben draußen.</p>
+    <div class="row"><button class="primary" id="learn-on" type="button">Einschalten</button><button id="learn-off" type="button">Ausschalten</button></div>
   </article>
   <h3>Neu gesehen</h3>
-  <div class="cards">${(snap.candidates || []).map(c => `<article class="card fresh"><h2>${esc(c.mac)}</h2><div class="muted">${c.rssi} dBm · Kanal ${c.channel} · ${age(c.age_ms)}</div><button class="primary adopt" data-mac="${esc(c.mac)}" type="button">Übernehmen</button></article>`).join("") || "<p class=muted>Keine wartenden Melder.</p>"}</div>
+  <div class="cards" id="learn-candidates"></div>
+  <p class="muted" id="learn-no-candidates" style="display:none">Keine wartenden Melder.</p>
   <h3>Gerade übernommen</h3>
-  <div class="cards">${fresh.map(card).join("") || "<p class=muted>In den letzten 10 Minuten niemand Neues.</p>"}</div>`;
-  $("#on").onclick = async () => { await api("/api/learn", { on: "1" }); await refresh(); };
-  $("#off").onclick = async () => { await api("/api/learn", { on: "0" }); await refresh(); };
-  app.querySelectorAll(".adopt").forEach(b => b.onclick = async () => { try { await api("/api/adopt", { mac: b.dataset.mac }); toast("Übernommen"); await refresh(); } catch (e) { toast(e.message); } });
+  <div class="cards" id="learn-fresh"></div>
+  <p class="muted" id="learn-no-fresh" style="display:none">In den letzten 10 Minuten niemand Neues.</p></div>`;
+  learnShellReady = true;
+  if (!app.dataset.learnClickBound) {
+    app.dataset.learnClickBound = "1";
+    app.addEventListener("click", onLearnDelegatedClick);
+  }
 }
-function paintMap() {
+function syncLearnView() {
+  if (!learnShellReady && !$("#learn-root")) mountLearnShell();
+  const left = snap.learn_remaining_ms;
+  const clock = left === 4294967295 ? "dauerhaft an" : left ? Math.floor(left / 60000) + " min " + Math.floor((left % 60000) / 1000) + " s" : "aus";
+  const st = $("#learn-state");
+  if (st) st.textContent = snap.learn ? "an" : "aus";
+  const cl = $("#learn-clock");
+  if (cl) cl.textContent = clock;
+  const candidates = snap.candidates || [];
+  const list = $("#learn-candidates");
+  const noC = $("#learn-no-candidates");
+  if (list) {
+    const macs = new Set(candidates.map(c => c.mac));
+    list.querySelectorAll("[data-learn-mac]").forEach(el => { if (!macs.has(el.dataset.learnMac)) el.remove(); });
+    candidates.forEach(c => {
+      let card = list.querySelector(`[data-learn-mac="${CSS.escape(c.mac)}"]`);
+      if (!card) {
+        card = document.createElement("article");
+        card.className = "card fresh";
+        card.dataset.learnMac = c.mac;
+        card.innerHTML = `<h2 class="learn-mac"></h2><div class="muted learn-meta"></div><button class="primary adopt" data-mac="" type="button">Übernehmen</button>`;
+        card.querySelector(".adopt").dataset.mac = c.mac;
+        list.appendChild(card);
+      }
+      card.querySelector(".learn-mac").textContent = c.mac;
+      card.querySelector(".learn-meta").textContent = `${c.rssi} dBm · Kanal ${c.channel} · ${age(c.age_ms)}`;
+    });
+  }
+  if (noC) noC.style.display = candidates.length ? "none" : "block";
+  const fresh = (snap.nodes || []).filter(n => n.learned_age_ms && n.learned_age_ms < 600000);
+  const freshEl = $("#learn-fresh");
+  const noF = $("#learn-no-fresh");
+  if (freshEl) freshEl.innerHTML = fresh.map(card).join("");
+  if (noF) noF.style.display = fresh.length ? "none" : "block";
+}
+async function onLearnDelegatedClick(ev) {
+  if (route !== "learn") return;
+  const btn = ev.target.closest("button");
+  if (!btn || !$("#learn-root") || !$("#learn-root").contains(btn)) return;
+  if (btn.id === "learn-on") {
+    try { await withButtonFeedback(btn, async () => { await api("/api/learn", { on: "1" }); await refresh(); }); } catch (e) {}
+    return;
+  }
+  if (btn.id === "learn-off") {
+    try { await withButtonFeedback(btn, async () => { await api("/api/learn", { on: "0" }); await refresh(); }); } catch (e) {}
+    return;
+  }
+  if (btn.classList.contains("adopt")) {
+    const mac = btn.dataset.mac;
+    if (!mac) return;
+    try {
+      await withButtonFeedback(btn, async () => {
+        await api("/api/adopt", { mac });
+        toast("Übernommen");
+        await refresh();
+      });
+    } catch (e) {}
+  }
+}
+function paintLearn() {
+  mountLearnShell();
+  syncLearnView();
+}
+function mapUsedCells() {
   const used = {};
   (snap.nodes || []).forEach((n, i) => {
-    for (let k = 0; k < n.channels; k++) used[n.base + k] = { name: n.name || n.mac, color: colors[i % colors.length], hot: (n.mask & (1 << k)) !== 0 };
+    for (let k = 0; k < n.channels; k++) {
+      used[n.base + k] = { name: n.name || n.mac, color: colors[i % colors.length], hot: (n.mask & (1 << k)) !== 0 };
+    }
   });
-  let cells = "";
+  return used;
+}
+function mountMapShell() {
+  if ($("#map-grid")) return;
+  app.innerHTML = `<article class="panel"><h2>R-BUS 1–160</h2>
+    <p class="muted">Jede Farbe ist ein Knoten. Ein Rand markiert einen belegten Eingang. Dieselbe Nummer trägt man in iTrain oder Rocrail ein.</p>
+    <div class="map" id="map-grid"></div></article>`;
+  const grid = $("#map-grid");
   for (let a = 1; a <= 160; a++) {
-    const u = used[a];
-    cells += `<div class="cell${u ? " used" : ""}${u && u.hot ? " hot" : ""}" title="${u ? esc(u.name) : "frei"}" style="${u ? "background:" + u.color : ""}">${a}</div>`;
+    const cell = document.createElement("div");
+    cell.className = "cell";
+    cell.dataset.address = String(a);
+    cell.textContent = String(a);
+    grid.appendChild(cell);
   }
-  app.innerHTML = `<article class="panel"><h2>R-BUS 1–160</h2><p class="muted">Jede Farbe ist ein Knoten. Ein Rand markiert einen belegten Eingang. Dieselbe Nummer trägt man in iTrain oder Rocrail ein.</p><div class="map">${cells}</div></article>`;
+}
+function syncMapView() {
+  mountMapShell();
+  const used = mapUsedCells();
+  $("#map-grid").querySelectorAll(".cell").forEach(cell => {
+    const a = Number(cell.dataset.address);
+    const u = used[a];
+    cell.className = "cell" + (u ? " used" : "") + (u && u.hot ? " hot" : "");
+    cell.title = u ? u.name : "frei";
+    cell.style.background = u ? u.color : "";
+  });
+}
+function paintMap() {
+  syncMapView();
 }
 function versionNewer(latest, installed) {
   if (!latest) return false;
@@ -700,18 +1108,301 @@ function statusLabel(status) {
 function nodeAirLabel(n) {
   return n && n.air_broadcast ? " · Sende-Modus: Broadcast" : "";
 }
-function nodeOtaBarHtml(n) {
-  if (!n || n.status === "up-to-date" || n.status === "update-available" || n.status === "idle") return "";
-  const total = Number(n.total) || 0;
-  const bytes = Number(n.bytes) || 0;
-  const pct = total > 0 ? Math.min(100, Math.round((100 * bytes) / total)) : 0;
-  const showBar = n.ota_phase === "downloading" && total > 0;
-  return `<p class="muted">${esc(n.ota_detail || statusLabel(n.status))}${esc(nodeAirLabel(n))}</p>
-    ${showBar ? `<div class="bar"><div style="width:${pct}%"></div></div>` : ""}
+function firmwareUploadHooks(label) {
+  return {
+    onUploadStart(total) {
+      applyFwOtaPhase({ phase: "downloading", bytes: 0, total });
+      fwOta.message = `Hochladen … 0 % (0 / ${fwKb(total)} KB)`;
+      syncFwOtaPanel();
+    },
+    onUploadProgress(loaded, total) {
+      const t = total || loaded || 1;
+      const pct = Math.min(100, Math.round((100 * loaded) / t));
+      applyFwOtaPhase({ phase: "downloading", bytes: loaded, total: t });
+      fwOta.message = `Hochladen … ${pct} % (${fwKb(loaded)} / ${fwKb(t)} KB)`;
+      syncFwOtaPanel();
+    },
+    onProcessing() {
+      applyFwOtaPhase({ phase: "flashing" });
+      fwOta.message = label || "Verarbeite & flashe …";
+      syncFwOtaPanel();
+    }
+  };
+}
+function gwAssetMatcher(board) {
+  return board === "wt32-eth01"
+    ? n => n.includes("funkmelder-gateway-") && !n.includes("esp32dev") && n.endsWith("-ota.bin")
+    : n => n.includes("gateway-esp32dev") && n.endsWith("-ota.bin");
+}
+async function storeNodeImage(blob, name, version) {
+  const latest = releaseInfo && releaseInfo.tag_name ? releaseInfo.tag_name : "";
+  beginFwOta("node");
+  fwOta.streamOwned = true;
+  await uploadBlob("/api/firmware/node?version=" + encodeURIComponent(version || latest || "unknown"), blob, name, null,
+    firmwareUploadHooks("Speichere Knoten-Abbild …"));
+  fwOta.streamOwned = false;
+  applyFwOtaPhase({ phase: "done", version: version || latest || "unknown" });
+  fwOta.active = false;
+  setFirmwareControlsDisabled(false);
+  await loadFirmware();
+  syncFirmwareView();
+}
+async function runGatewayGithubOta(btn) {
+  await withButtonFeedback(btn, async () => {
+    beginFwOta("gateway");
+    if (!releaseInfo || !releaseInfo.assets) await loadRelease();
+    const board = (firmwareInfo && firmwareInfo.board) || (snap && snap.board) || "esp32dev";
+    const url = assetUrl(gwAssetMatcher(board));
+    if (!url) throw new Error("Kein passendes Gateway-OTA-Abbild im Release");
+    const expect = (releaseInfo && releaseInfo.tag_name) || "";
+    try { await postGithubOta("/api/firmware/gateway/github", { url }); }
+    catch (e) { if (fwOta.phase !== "done" && fwOta.phase !== "rebooting") applyFwOtaPhase({ phase: "rebooting" }); }
+    await pollGatewayAfterOta(expect);
+  });
+}
+function mountFirmwareShell() {
+  if ($("#fw-firmware-root")) { firmwareShellReady = true; return; }
+  app.innerHTML = `<div class="fw-ota-slot" id="fw-ota-slot"><article class="panel ota-panel hidden" id="fw-ota-panel">
+    <h2>Firmware-Aktualisierung</h2>
+    <div class="ota-message" id="fw-ota-msg">Bereit</div>
+    <div class="bar" id="fw-ota-bar"><div id="fw-ota-fill"></div></div>
+    <p class="muted ota-meta" id="fw-ota-meta"></p>
+    <div class="row"><button class="primary" id="fw-ota-retry" type="button" style="display:none">Erneut versuchen</button></div>
+  </article></div>
+  <div id="fw-firmware-root"><article class="panel">
+    <h2>Gateway</h2>
+    <p>Installiert: <strong id="fw-gw-installed">–</strong> · Neueste Version: <strong id="fw-gw-latest">–</strong></p>
+    <p class="muted" id="fw-gw-hint"></p>
     <div class="row">
-      ${n.status === "error" ? `<button class="primary fw-retry" data-mac="${esc(n.mac)}" type="button">Erneut versuchen</button>` : ""}
-      ${["queued","updating","error"].includes(n.status) ? `<button class="fw-cancel" data-mac="${esc(n.mac)}" type="button">Abbrechen</button>` : ""}
-    </div>`;
+      <button class="primary" id="gw-gh" type="button">Gateway von GitHub aktualisieren</button>
+      <input id="gw-file" type="file" accept=".bin">
+      <button id="gw-local" type="button">Lokale -ota.bin laden</button>
+    </div>
+  </article>
+  <article class="panel">
+    <h2>Knoten-Abbild</h2>
+    <p class="muted">Das Gateway speichert die Knoten-Firmware und gibt sie nacheinander per WLAN-Zugangspunkt Funkmelder-OTA weiter. Passwort: funkmelder.</p>
+    <p>Zielversion: <strong id="fw-target-version">–</strong> · Abbild <span id="fw-image-ready">–</span></p>
+    <div class="row">
+      <button class="primary" id="node-gh" type="button">Knoten-Abbild von GitHub holen</button>
+      <input id="node-file" type="file" accept=".bin">
+      <button id="node-local" type="button">Lokale Knoten-.bin laden</button>
+      <button id="all" type="button">Alle veralteten nacheinander aktualisieren</button>
+    </div>
+  </article>
+  <h3>Aktive Knoten</h3>
+  <p class="muted" id="fw-no-nodes" style="display:none">Noch keine übernommenen Knoten.</p>
+  <div class="cards" id="fw-node-cards"></div></div>`;
+  firmwareShellReady = true;
+  if (!app.dataset.fwClickBound) {
+    app.dataset.fwClickBound = "1";
+    app.addEventListener("click", onFirmwareDelegatedClick);
+  }
+}
+function ensureFwNodeCard(mac) {
+  const list = $("#fw-node-cards");
+  if (!list) return null;
+  let card = list.querySelector(`[data-fw-mac="${CSS.escape(mac)}"]`);
+  if (card) return card;
+  card = document.createElement("article");
+  card.className = "card";
+  card.dataset.fwMac = mac;
+  card.innerHTML = `<h2 class="fw-node-name"></h2>
+    <div class="muted fw-node-mac"></div>
+    <p class="fw-node-versions"></p>
+    <p class="muted fw-node-status"></p>
+    <div class="bar fw-node-bar" style="display:none"><div class="fw-node-bar-fill"></div></div>
+    <div class="row fw-node-actions">
+      <button class="primary fw-retry" type="button" style="display:none">Erneut versuchen</button>
+      <button class="fw-cancel" type="button" style="display:none">Abbrechen</button>
+    </div>
+    <button class="primary upd" type="button">Diesen Knoten aktualisieren</button>`;
+  card.querySelector(".fw-retry").dataset.mac = mac;
+  card.querySelector(".fw-cancel").dataset.mac = mac;
+  card.querySelector(".upd").dataset.mac = mac;
+  list.appendChild(card);
+  return card;
+}
+function syncFirmwareNodeCards(nodes, targetVer) {
+  const list = $("#fw-node-cards");
+  const empty = $("#fw-no-nodes");
+  if (!list) return;
+  const macs = new Set(nodes.map(n => n.mac));
+  list.querySelectorAll("[data-fw-mac]").forEach(el => {
+    if (!macs.has(el.dataset.fwMac)) el.remove();
+  });
+  if (empty) empty.style.display = nodes.length ? "none" : "block";
+  nodes.forEach(n => {
+    const card = ensureFwNodeCard(n.mac);
+    if (!card) return;
+    card.querySelector(".fw-node-name").textContent = n.name || n.mac;
+    card.querySelector(".fw-node-mac").textContent = n.mac;
+    card.querySelector(".fw-node-versions").textContent =
+      `Installiert ${n.fw || "unbekannt"}${nodeAirLabel(n)} · Ziel ${targetVer || "–"}`;
+    const showOta = !["up-to-date", "update-available", "idle"].includes(n.status);
+    const statusEl = card.querySelector(".fw-node-status");
+    statusEl.style.display = showOta || nodeOtaMemorial[n.mac] ? "block" : "none";
+    if (showOta || nodeOtaMemorial[n.mac]) statusEl.textContent = nodeFirmwareOtaLine(n, targetVer);
+    else statusEl.textContent = statusLabel(n.status);
+    const total = Number(n.total) || 0;
+    const bytes = Number(n.bytes) || 0;
+    const bar = card.querySelector(".fw-node-bar");
+    const fill = card.querySelector(".fw-node-bar-fill");
+    const dl = n.ota_phase === "downloading" && total > 0;
+    if (bar) bar.style.display = dl ? "block" : "none";
+    if (fill && dl) fill.style.width = Math.min(100, Math.round((100 * bytes) / total)) + "%";
+    const retry = card.querySelector(".fw-retry");
+    const cancel = card.querySelector(".fw-cancel");
+    const upd = card.querySelector(".upd");
+    if (retry) retry.style.display = n.status === "error" ? "inline-block" : "none";
+    if (cancel) cancel.style.display = ["queued", "updating", "error"].includes(n.status) ? "inline-block" : "none";
+    if (upd) upd.disabled = n.status === "updating" || n.status === "queued";
+  });
+}
+function syncFirmwareView() {
+  if (!firmwareShellReady && !$("#fw-firmware-root")) mountFirmwareShell();
+  const latest = releaseInfo && releaseInfo.tag_name ? releaseInfo.tag_name : "";
+  const gw = (firmwareInfo && firmwareInfo.gateway_version) || (snap && snap.firmware) || "";
+  const board = (firmwareInfo && firmwareInfo.board) || (snap && snap.board) || "esp32dev";
+  const targetVer = (firmwareInfo && firmwareInfo.target_version) || latest || "–";
+  const nodes = (firmwareInfo && firmwareInfo.nodes) || [];
+  const elGw = $("#fw-gw-installed");
+  if (elGw) elGw.textContent = gw || "–";
+  const elLat = $("#fw-gw-latest");
+  if (elLat) elLat.textContent = latest || (releaseInfo && releaseInfo.error) || "wird geladen …";
+  const elHint = $("#fw-gw-hint");
+  if (elHint) elHint.textContent = versionNewer(latest, gw)
+    ? "Ein Gateway-Update ist verfügbar."
+    : "Das Gateway ist auf dem bekannten Stand oder die Prüfung steht noch aus.";
+  const elTgt = $("#fw-target-version");
+  if (elTgt) elTgt.textContent = targetVer;
+  const elImg = $("#fw-image-ready");
+  if (elImg) elImg.textContent = firmwareInfo && firmwareInfo.image_ready ? "bereit" : "fehlt";
+  syncFirmwareNodeCards(nodes, targetVer);
+  applyNodeImageJobFromApi(firmwareInfo);
+  if (firmwareOtaBusy()) syncFwOtaPanel();
+  else setFirmwareControlsDisabled(false);
+}
+async function onFirmwareDelegatedClick(ev) {
+  if (route !== "firmware") return;
+  const btn = ev.target.closest("button");
+  if (!btn || !$("#fw-firmware-root") || !$("#fw-firmware-root").contains(btn)) return;
+  const mac = btn.dataset.mac;
+  const latest = releaseInfo && releaseInfo.tag_name ? releaseInfo.tag_name : "";
+  const nodeAsset = n => n.startsWith("funkmelder-node-") && n.endsWith(".bin");
+  if (btn.id === "gw-gh") {
+    try { await runGatewayGithubOta(btn); }
+    catch (e) { applyFwOtaPhase({ phase: "error", error: e.message }); setFirmwareControlsDisabled(false); }
+    return;
+  }
+  if (btn.id === "gw-local") {
+    const file = $("#gw-file").files[0];
+    if (!file) return;
+    try {
+      await withButtonFeedback(btn, async () => {
+        beginFwOta("gateway");
+        await uploadBlob("/api/ota", file, file.name, null, firmwareUploadHooks("Flashe Gateway-Firmware …"));
+        applyFwOtaPhase({ phase: "rebooting" });
+        await pollGatewayAfterOta(latest || "");
+      });
+    } catch (e) {
+      applyFwOtaPhase({ phase: "error", error: e.message });
+      setFirmwareControlsDisabled(false);
+    }
+    return;
+  }
+  if (btn.id === "fw-ota-retry") {
+    const gh = $("#node-gh");
+    if (gh) gh.click();
+    return;
+  }
+  if (btn.id === "node-gh") {
+    try {
+      await withButtonFeedback(btn, async () => {
+        beginFwOta("node");
+        if (!releaseInfo || !releaseInfo.assets) await loadRelease();
+        const url = assetUrl(nodeAsset);
+        if (!url) throw new Error("Kein Knoten-Abbild im Release");
+        const ver = latest || "unknown";
+        const sha256 = await nodeSha256FromRelease();
+        const fields = { url, version: ver };
+        if (sha256) fields.sha256 = sha256;
+        await postGithubOta("/api/firmware/node/github", fields);
+        fwOta.active = false;
+        setFirmwareControlsDisabled(false);
+        await loadFirmware();
+        syncFirmwareView();
+      });
+    } catch (e) {
+      applyFwOtaPhase({ phase: "error", error: e.message });
+      setFirmwareControlsDisabled(false);
+    }
+    return;
+  }
+  if (btn.id === "node-local") {
+    const file = $("#node-file").files[0];
+    if (!file) return;
+    try { await withButtonFeedback(btn, () => storeNodeImage(file, file.name, latest || "unknown")); }
+    catch (e) { applyFwOtaPhase({ phase: "error", error: e.message }); setFirmwareControlsDisabled(false); }
+    return;
+  }
+  if (btn.id === "all") {
+    try {
+      await withButtonFeedback(btn, async () => {
+        await api("/api/firmware/update", { all: "1" });
+        toast("Aktualisierung eingereiht");
+        await loadFirmware();
+        syncFirmwareView();
+      });
+    } catch (e) {}
+    return;
+  }
+  if (btn.classList.contains("upd") && mac) {
+    try {
+      await withButtonFeedback(btn, async () => {
+        await api("/api/firmware/update", { mac });
+        toast("Knoten eingereiht");
+        await loadFirmware();
+        syncFirmwareView();
+      });
+    } catch (e) {}
+    return;
+  }
+  if (btn.classList.contains("fw-cancel") && mac) {
+    try {
+      await withButtonFeedback(btn, async () => {
+        await api("/api/firmware/cancel", { mac });
+        toast("Update abgebrochen");
+        delete nodeOtaMemorial[mac];
+        await loadFirmware();
+        syncFirmwareView();
+      });
+    } catch (e) {}
+    return;
+  }
+  if (btn.classList.contains("fw-retry") && mac) {
+    try {
+      await withButtonFeedback(btn, async () => {
+        await api("/api/firmware/retry", { mac });
+        toast("Knoten erneut eingereiht");
+        delete nodeOtaMemorial[mac];
+        await loadFirmware();
+        syncFirmwareView();
+      });
+    } catch (e) {}
+  }
+}
+async function nodeSha256FromRelease() {
+  if (!releaseInfo || !releaseInfo.assets) return "";
+  const asset = releaseInfo.assets.find(a => a.name === "SHA256SUMS.txt");
+  if (!asset || !asset.browser_download_url) return "";
+  try {
+    const text = await (await fetch(asset.browser_download_url)).text();
+    const tag = (releaseInfo.tag_name || "").replace(/^v/, "");
+    const line = text.split("\n").find(l => l.includes("funkmelder-node-") && (!tag || l.includes(tag)));
+    if (!line) return "";
+    return line.trim().split(/\s+/)[0] || "";
+  } catch (e) { return ""; }
 }
 async function loadRelease() {
   try {
@@ -759,149 +1450,8 @@ async function uploadBlob(path, blob, filename, extra, hooks) {
   if (out.xhr.status !== 200) throw new Error(out.xhr.responseText || `Upload fehlgeschlagen (HTTP ${out.xhr.status})`);
 }
 function paintFirmware() {
-  const latest = releaseInfo && releaseInfo.tag_name ? releaseInfo.tag_name : "";
-  const gw = (firmwareInfo && firmwareInfo.gateway_version) || (snap && snap.firmware) || "";
-  const board = (firmwareInfo && firmwareInfo.board) || (snap && snap.board) || "esp32dev";
-  const gwAsset = board === "wt32-eth01"
-    ? n => n.includes("funkmelder-gateway-") && !n.includes("esp32dev") && n.endsWith("-ota.bin")
-    : n => n.includes("gateway-esp32dev") && n.endsWith("-ota.bin");
-  const nodeAsset = n => n.startsWith("funkmelder-node-") && n.endsWith(".bin");
-  const nodes = (firmwareInfo && firmwareInfo.nodes) || [];
-  app.innerHTML = `<article class="panel ota-panel" id="fw-ota-panel" style="display:${firmwareOtaBusy() ? "block" : "none"}">
-    <h2>Firmware-Aktualisierung</h2>
-    <div class="ota-message" id="fw-ota-msg">${esc(fwOta && fwOta.message ? fwOta.message : "Bereit")}</div>
-    <div class="bar" id="fw-ota-bar"><div id="fw-ota-fill"></div></div>
-    <p class="muted ota-meta" id="fw-ota-meta"></p>
-  </article>
-  <div id="fw-firmware-root"><article class="panel">
-    <h2>Gateway</h2>
-    <p>Installiert: <strong>${esc(gw || "–")}</strong> · Neueste Version: <strong>${esc(latest || (releaseInfo && releaseInfo.error) || "wird geladen …")}</strong></p>
-    <p class="muted">${versionNewer(latest, gw) ? "Ein Gateway-Update ist verfügbar." : "Das Gateway ist auf dem bekannten Stand oder die Prüfung steht noch aus."}</p>
-    <div class="row">
-      <button class="primary" id="gw-gh" type="button">Gateway von GitHub aktualisieren</button>
-      <input id="gw-file" type="file" accept=".bin">
-      <button id="gw-local" type="button">Lokale -ota.bin laden</button>
-    </div>
-  </article>
-  <article class="panel">
-    <h2>Knoten-Abbild</h2>
-    <p class="muted">Das Gateway speichert die Knoten-Firmware und gibt sie nacheinander per WLAN-Zugangspunkt Funkmelder-OTA weiter. Passwort: funkmelder.</p>
-    <p>Zielversion: <strong>${esc((firmwareInfo && firmwareInfo.target_version) || latest || "–")}</strong> · Abbild ${firmwareInfo && firmwareInfo.image_ready ? "bereit" : "fehlt"}</p>
-    <div class="row">
-      <button class="primary" id="node-gh" type="button">Knoten-Abbild von GitHub holen</button>
-      <input id="node-file" type="file" accept=".bin">
-      <button id="node-local" type="button">Lokale Knoten-.bin laden</button>
-      <button id="all" type="button">Alle veralteten nacheinander aktualisieren</button>
-    </div>
-  </article>
-  <h3>Aktive Knoten</h3>
-  <div class="cards">${nodes.map(n => `<article class="card"><h2>${esc(n.name || n.mac)}</h2>
-    <div class="muted">${esc(n.mac)}</div>
-    <p>Installiert <strong>${esc(n.fw || "unbekannt")}</strong>${esc(nodeAirLabel(n))} · Ziel ${esc((firmwareInfo && firmwareInfo.target_version) || latest || "–")}</p>
-    ${nodeOtaBarHtml(n) || `<p class="muted">${esc(statusLabel(n.status))}</p>`}
-    <button class="primary upd" data-mac="${esc(n.mac)}" type="button"${n.status==="updating"||n.status==="queued"?" disabled":""}>Diesen Knoten aktualisieren</button>
-  </article>`).join("") || "<p class=muted>Noch keine übernommenen Knoten.</p>"}</div></div>`;
-  if (firmwareOtaBusy()) syncFwOtaPanel();
-  else setFirmwareControlsDisabled(false);
-  const uploadHooks = (label) => ({
-    onUploadStart(total) {
-      applyFwOtaPhase({ phase: "downloading", bytes: 0, total });
-      fwOta.message = `Hochladen … 0 % (0 / ${fwKb(total)} KB)`;
-      syncFwOtaPanel();
-    },
-    onUploadProgress(loaded, total) {
-      const t = total || loaded || 1;
-      const pct = Math.min(100, Math.round((100 * loaded) / t));
-      applyFwOtaPhase({ phase: "downloading", bytes: loaded, total: t });
-      fwOta.message = `Hochladen … ${pct} % (${fwKb(loaded)} / ${fwKb(t)} KB)`;
-      syncFwOtaPanel();
-    },
-    onProcessing() {
-      applyFwOtaPhase({ phase: "flashing" });
-      fwOta.message = label || "Verarbeite & flashe …";
-      syncFwOtaPanel();
-    }
-  });
-  $("#gw-gh").onclick = async () => {
-    try {
-      beginFwOta("gateway");
-      if (!releaseInfo || !releaseInfo.assets) await loadRelease();
-      const url = assetUrl(gwAsset);
-      if (!url) throw new Error("Kein passendes Gateway-OTA-Abbild im Release");
-      const expect = (releaseInfo && releaseInfo.tag_name) || "";
-      try { await postGithubOta("/api/firmware/gateway/github", { url }); }
-      catch (e) { if (fwOta.phase !== "done" && fwOta.phase !== "rebooting") applyFwOtaPhase({ phase: "rebooting" }); }
-      await pollGatewayAfterOta(expect);
-    } catch (e) {
-      applyFwOtaPhase({ phase: "error", error: e.message });
-      setFirmwareControlsDisabled(false);
-      toast(e.message);
-    }
-  };
-  $("#gw-local").onclick = async () => {
-    const file = $("#gw-file").files[0]; if (!file) return;
-    try {
-      beginFwOta("gateway");
-      await uploadBlob("/api/ota", file, file.name, null, uploadHooks("Flashe Gateway-Firmware …"));
-      applyFwOtaPhase({ phase: "rebooting" });
-      await pollGatewayAfterOta(latest || "");
-    } catch (e) {
-      applyFwOtaPhase({ phase: "error", error: e.message });
-      setFirmwareControlsDisabled(false);
-      toast(e.message);
-    }
-  };
-  const storeNode = async (blob, name, version) => {
-    beginFwOta("node");
-    await uploadBlob("/api/firmware/node?version=" + encodeURIComponent(version || latest || "unknown"), blob, name, null, uploadHooks("Speichere Knoten-Abbild …"));
-    applyFwOtaPhase({ phase: "done", version: version || latest || "unknown" });
-    fwOta.active = false;
-    setFirmwareControlsDisabled(false);
-    await loadFirmware();
-    paintFirmware();
-  };
-  $("#node-gh").onclick = async () => {
-    try {
-      beginFwOta("node");
-      if (!releaseInfo || !releaseInfo.assets) await loadRelease();
-      const url = assetUrl(nodeAsset);
-      if (!url) throw new Error("Kein Knoten-Abbild im Release");
-      const ver = latest || "unknown";
-      await postGithubOta("/api/firmware/node/github", { url, version: ver });
-      fwOta.active = false;
-      setFirmwareControlsDisabled(false);
-      await loadFirmware();
-      paintFirmware();
-    } catch (e) {
-      applyFwOtaPhase({ phase: "error", error: e.message });
-      setFirmwareControlsDisabled(false);
-      toast(e.message);
-    }
-  };
-  $("#node-local").onclick = async () => {
-    const file = $("#node-file").files[0]; if (!file) return;
-    try { await storeNode(file, file.name, latest || "unknown"); } catch (e) {
-      applyFwOtaPhase({ phase: "error", error: e.message });
-      setFirmwareControlsDisabled(false);
-      toast(e.message);
-    }
-  };
-  $("#all").onclick = async () => {
-    try { await api("/api/firmware/update", { all: "1" }); toast("Aktualisierung eingereiht"); await loadFirmware(); paintFirmware(); }
-    catch (e) { toast(e.message); }
-  };
-  app.querySelectorAll(".upd").forEach(b => b.onclick = async () => {
-    try { await api("/api/firmware/update", { mac: b.dataset.mac }); toast("Knoten eingereiht"); await loadFirmware(); paintFirmware(); }
-    catch (e) { toast(e.message); }
-  });
-  app.querySelectorAll(".fw-cancel").forEach(b => b.onclick = async () => {
-    try { await api("/api/firmware/cancel", { mac: b.dataset.mac }); toast("Update abgebrochen"); await loadFirmware(); paintFirmware(); }
-    catch (e) { toast(e.message); }
-  });
-  app.querySelectorAll(".fw-retry").forEach(b => b.onclick = async () => {
-    try { await api("/api/firmware/retry", { mac: b.dataset.mac }); toast("Knoten erneut eingereiht"); await loadFirmware(); paintFirmware(); }
-    catch (e) { toast(e.message); }
-  });
+  mountFirmwareShell();
+  syncFirmwareView();
 }
 function paintSettings() {
   app.innerHTML = `<div class="cards">
@@ -918,10 +1468,9 @@ function paintSettings() {
     <article class="panel"><h2>Z21</h2>
       <p>IP ${esc(snap.ip || "–")}<br>Port ${snap.z21_port}<br>Verbundene Clients ${snap.z21_clients}</p>
       <p class="muted">iTrain und Rocrail sprechen dieses Gateway als Z21-Zentrale an. Es liefert nur Rückmelder.</p></article>
-    <article class="panel form"><h2>Gateway-Firmware</h2>
-      <input id="file" type="file" accept=".bin">
-      <div class="bar"><div id="prog"></div></div>
-      <button class="primary" id="upload" type="button">Hochladen</button></article>
+    <article class="panel"><h2>Firmware</h2>
+      <p class="muted">Firmware-Updates für Gateway und Melder findest du im Tab Firmware.</p>
+      <button class="primary" type="button" id="goto-firmware">Zum Tab Firmware</button></article>
     <article class="panel form"><h2>Sicherung</h2>
       <button id="exp" type="button">Zuordnung herunterladen</button>
       <input id="imp" type="file" accept="application/json,.json">
@@ -937,64 +1486,56 @@ function paintSettings() {
     try { await api("/api/import", null, await file.text()); toast("Zuordnung ersetzt"); await refresh(); } catch (e) { toast(e.message); }
   };
   $("#reboot").onclick = async () => { try { await api("/api/reboot", { yes: "1" }); toast("Startet neu"); } catch (e) { toast(e.message); } };
-  $("#upload").onclick = async () => {
-    const file = $("#file").files[0]; if (!file) return;
-    if (!token) await login();
-    const send = () => new Promise((resolve) => {
-      const xhr = new XMLHttpRequest();
-      xhr.open("POST", "/api/ota");
-      xhr.setRequestHeader("X-Token", token);
-      xhr.upload.onprogress = (ev) => { if (ev.lengthComputable) $("#prog").style.width = (100 * ev.loaded / ev.total) + "%"; };
-      xhr.onload = () => resolve(xhr);
-      const body = new FormData();
-      body.append("firmware", file);
-      xhr.send(body);
-    });
-    let xhr = await send();
-    if (xhr.status === 401) { await login(); xhr = await send(); }
-    toast(xhr.status === 200 ? "Firmware übernommen, Neustart" : xhr.responseText);
-  };
+  $("#goto-firmware").onclick = () => { location.hash = "#/firmware"; };
 }
 async function refresh() {
   try {
     snap = await (await fetch("/api/snapshot")).json();
     if (route === "firmware") await loadFirmware();
+    if (wsConnected && route !== "log") {
+      refreshRouteInPlace();
+      return;
+    }
     if (route === "log") {
       if ($("#log-body") && !formBusy()) updateLogTable();
       return;
     }
-    if (route !== "node" && route !== "firmware") paint();
-    else if (route === "firmware" && !skipFirmwarePaint()) paint();
-    else if (route === "node" && !formBusy()) paint();
-    else if (route === "firmware" && firmwareOtaBusy()) syncFwOtaPanel();
+    refreshRouteInPlace();
+    if (route === "firmware" && !$("#fw-firmware-root")) paint();
+    else if (route === "learn" && !$("#learn-root")) paint();
+    else if (route === "dash" && !dashShellReady) paint();
+    else if (route === "node" && !$("#node-shell") && !formBusy()) paintNodeDetail();
+    else if (route === "map" && !$("#map-grid")) paint();
+    else if (route === "settings") paint();
   } catch (e) { if (!snap) app.innerHTML = "<p>Keine Daten.</p>"; }
+}
+function setupPollFallback() {
+  if (pollFallbackTimer) clearInterval(pollFallbackTimer);
+  pollFallbackTimer = setInterval(() => { if (!wsConnected) refresh(); }, 2000);
 }
 function live() {
   const proto = location.protocol === "https:" ? "wss" : "ws";
   const port = location.port === "8765" ? "" : ":81";
-  if (!port) return;
+  if (!port) { wsConnected = false; setupPollFallback(); return; }
   try {
     const ws = new WebSocket(`${proto}://${location.hostname}${port}/`);
+    ws.onopen = () => { wsConnected = true; };
     ws.onmessage = (ev) => {
-      try {
-        snap = JSON.parse(ev.data);
-        if (route === "log") {
-          if ($("#log-body") && !formBusy()) updateLogTable();
-          return;
-        }
-        if (route !== "node" && route !== "firmware") paint();
-    else if (route === "firmware" && !skipFirmwarePaint()) paint();
-    else if (route === "node" && !formBusy()) paint();
-    else if (route === "firmware" && firmwareOtaBusy()) syncFwOtaPanel();
-      } catch (e) {}
+      try { applyWsPayload(JSON.parse(ev.data)); } catch (e) {}
     };
-    ws.onclose = () => setTimeout(live, 2000);
-  } catch (e) {}
+    ws.onclose = () => {
+      wsConnected = false;
+      setTimeout(live, 2000);
+    };
+  } catch (e) {
+    wsConnected = false;
+    setupPollFallback();
+  }
 }
 if (window.__PREVIEW) { snap = window.__PREVIEW; firmwareInfo = window.__PREVIEW.firmwareStatus || { nodes: (snap.nodes || []).map(n => ({ mac: n.mac, name: n.name, fw: n.fw, status: "update-available" })), gateway_version: snap.firmware, board: snap.board || "esp32dev", target_version: "v0.1.3", image_ready: true }; paint(); }
 loadRelease();
 refresh();
-setInterval(refresh, 2000);
+setupPollFallback();
 live();
 </script>
 </body>

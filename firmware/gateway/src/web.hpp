@@ -3,6 +3,7 @@
 #include "funkmelder/admin_gate.hpp"
 #include "funkmelder/event_log.hpp"
 #include "funkmelder/gateway_application.hpp"
+#include "funkmelder/node_image_job.hpp"
 
 #include <FS.h>
 #include <WebServer.h>
@@ -53,6 +54,8 @@ private:
   void handleNodeGithub();
   void beginOtaProgressStream();
   void emitOtaProgress(const char* line);
+  void emitNodeGithubProgress(const char* line);
+  void flushLiveWs();
   void endOtaProgressStream();
   void handleNodeImageDownload();
   void syncOtaAccessPoint();
@@ -75,6 +78,8 @@ private:
   File node_image_;
   bool node_image_ok_ = false;
   bool ota_ap_up_ = false;
+  NodeImageJob node_image_job_{};
+  char node_image_last_phase_[20]{};
 };
 
 }  // namespace funkmelder

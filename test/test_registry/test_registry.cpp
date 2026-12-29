@@ -32,6 +32,22 @@ void test_auto_learn_does_not_overlap() {
   TEST_ASSERT_EQUAL_UINT8(0x01, first.changed_groups);
 }
 
+void test_sequence_restart_is_not_counted_as_gap() {
+  funkmelder::NodeRegistry registry;
+  funkmelder::FeedbackModel feedback;
+  auto mac_frame = frameFor(7, 1, 2, 0x01);
+  for (uint16_t seq = 1; seq <= 40; ++seq) {
+    mac_frame.sequence = seq;
+    registry.apply(mac_frame, -10, seq, feedback);
+  }
+  mac_frame.sequence = 1;
+  const auto restarted = registry.apply(mac_frame, -10, 50, feedback);
+  TEST_ASSERT_TRUE(restarted.restarted);
+  const funkmelder::NodeRecord* node = registry.find(mac_frame.node_id);
+  TEST_ASSERT_EQUAL_UINT16(0, registry.gapCountHour(*node, 50));
+  TEST_ASSERT_EQUAL_UINT16(0, node->gap_count_total);
+}
+
 void test_duplicate_sequence_and_gap() {
   funkmelder::NodeRegistry registry;
   funkmelder::FeedbackModel feedback;
@@ -125,6 +141,7 @@ void test_resize_shrink_keeps_base_and_grow_moves_when_blocked() {
 int runTests() {
   UNITY_BEGIN();
   RUN_TEST(test_auto_learn_does_not_overlap);
+  RUN_TEST(test_sequence_restart_is_not_counted_as_gap);
   RUN_TEST(test_duplicate_sequence_and_gap);
   RUN_TEST(test_manual_assign_rejects_overlap_and_persists);
   RUN_TEST(test_assignment_parser);

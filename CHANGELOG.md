@@ -1,5 +1,22 @@
 # Changelog
 
+## v0.2.11 — 2026-12-29
+
+### Fixed
+
+- **Firmware-Tab:** Seite wird nur einmal aufgebaut; Status und Knoten-Karten werden per MAC aktualisiert, ohne Buttons bei jedem Refresh (2 s / WebSocket) zu ersetzen. Klicks laufen über Event-Delegation; jeder Button zeigt sofort „Läuft …“ bis die API antwortet.
+- **Lernen-Tab:** Gleiches Muster für Ein/Aus und „Übernehmen“ — stabile Buttons, delegierte Klicks.
+- **OTA-Erfolg/Fehler:** Feste Abschlusszeile mit Uhrzeit und Dauer (kein laufender Sekundenzähler); nach etwa 10 Minuten wieder die normale Kartenansicht.
+- **Lücken:** Sequenz-Neustart nach Melder-Reboot zählt nicht als Lücke (inkl. Info seq=0); Kompakt-Log „Melder neu gestartet“. Anzeige/API `gaps` nutzen ein rollierendes 1-Stunden-Fenster; `gaps_total` seit Gateway-Start auf der Knoten-Detailseite.
+- **Knoten-Abbild:** GitHub-Download und lokaler Upload mit Phasen, Fortschrittsbalken und Kompakt-Log; Status auch über `/api/firmware` (`node_image`); UI-Aktualisierung ohne Voll-Repaint.
+- **Übersicht reaktiv:** WebSocket-Ereignisse `occupancy` / `presence` sofort nach ESP-NOW (Voll-Snapshot nur noch alle 5 s); UI aktualisiert Karten und Karten-Ansicht in place; HTTP-Polling nur ohne WS.
+- **Knoten-Detail:** Feste Statuszeile für Adressblock-Prüfung (kein Springen der Buttons); Formular bleibt beim Refresh stabil; OTA-Panel mit reserviertem Platz auf der Firmware-Seite.
+- **Einstellungen:** Doppelte Gateway-Firmware-Karte entfernt; Verweis auf den Tab Firmware (dort weiterhin GitHub, lokale OTA und `/api/ota`).
+
+### Notes
+
+- Z21-R-BUS-Rückmeldung an iTrain/Rocrail läuft weiterhin synchron in `publish()` ohne zusätzliche Drosselung (typisch &lt; 1 ms nach Funk-Frame im Gateway-Poll).
+
 ## v0.2.10 — 2026-12-29
 
 ### Fixed
