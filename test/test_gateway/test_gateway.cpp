@@ -161,6 +161,38 @@ void test_radio_occupancy_reaches_subscribed_client() {
   TEST_ASSERT_TRUE(command.target == node);
 }
 
+void test_load_registry_store_v2_after_upgrade() {
+  FakeClock clock;
+  FakeRadio radio;
+  FakeUdp udp;
+  FakeStore store;
+  uint8_t blob[2 + 70];
+  std::memset(blob, 0, sizeof(blob));
+  blob[0] = 2;
+  blob[1] = 1;
+  blob[2 + 5] = 0x51;
+  blob[2 + 6] = 17;
+  blob[2 + 8] = 2;
+  std::memcpy(blob + 2 + 9, "Hof", 3);
+  std::memcpy(blob + 2 + 38, "R-BUS", 5);
+  store.blob_.assign(blob, blob + sizeof(blob));
+  store.have_ = true;
+
+  funkmelder::GatewayApplication app(funkmelder::defaultGatewayConfig(), clock, radio, udp,
+                                     &store);
+  app.loadRegistry();
+  TEST_ASSERT_EQUAL_UINT(1, app.registry().usedCount());
+  funkmelder::MacAddress mac{};
+  mac.bytes[5] = 0x51;
+  const funkmelder::NodeRecord* node = app.registry().find(mac);
+  TEST_ASSERT_NOT_NULL(node);
+  TEST_ASSERT_EQUAL_STRING("Hof", node->name);
+  TEST_ASSERT_EQUAL_STRING("R-BUS", node->note);
+  TEST_ASSERT_EQUAL_UINT16(17, node->base_address);
+  TEST_ASSERT_EQUAL_UINT8(2, node->channel_count);
+  TEST_ASSERT_EQUAL_STRING("", node->fw_version);
+}
+
 void test_registry_roundtrip_uses_store() {
   FakeClock clock;
   FakeRadio radio;
@@ -356,6 +388,7 @@ void test_probe_gets_unicast_beacon_and_adopt_keeps_candidate() {
 int runTests() {
   UNITY_BEGIN();
   RUN_TEST(test_radio_occupancy_reaches_subscribed_client);
+  RUN_TEST(test_load_registry_store_v2_after_upgrade);
   RUN_TEST(test_registry_roundtrip_uses_store);
   RUN_TEST(test_manual_mapping_moves_bits);
   RUN_TEST(test_heartbeat_delivers_firmware_update_same_poll);

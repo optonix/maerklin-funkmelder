@@ -3,7 +3,50 @@
 #include "funkmelder/registry.hpp"
 #include "funkmelder/status_api.hpp"
 
+#include <cstring>
+
 namespace {
+
+constexpr std::size_t kLegacyRecordV1 = 38;
+constexpr std::size_t kLegacyRecordV2 = 70;
+
+void writeLe16(uint8_t* p, uint16_t value) {
+  p[0] = static_cast<uint8_t>(value);
+  p[1] = static_cast<uint8_t>(value >> 8);
+}
+
+void buildRegistryV1Blob(uint8_t* blob, std::size_t& out_len) {
+  std::memset(blob, 0, 2 + kLegacyRecordV1);
+  blob[0] = 1;
+  blob[1] = 1;
+  uint8_t* p = blob + 2;
+  p[5] = 0x10;
+  writeLe16(p + 6, 11);
+  p[8] = 2;
+  std::memcpy(p + 9, "West", 4);
+  writeLe16(p + 33, 4);
+  p[35] = 1;
+  p[36] = 0x02;
+  p[37] = 6;
+  out_len = 2 + kLegacyRecordV1;
+}
+
+void buildRegistryV2Blob(uint8_t* blob, std::size_t& out_len) {
+  std::memset(blob, 0, 2 + kLegacyRecordV2);
+  blob[0] = 2;
+  blob[1] = 1;
+  uint8_t* p = blob + 2;
+  p[5] = 0x51;
+  writeLe16(p + 6, 17);
+  p[8] = 3;
+  std::memcpy(p + 9, "nEA51", 5);
+  writeLe16(p + 33, 9);
+  p[35] = 1;
+  p[36] = 0x01;
+  p[37] = 6;
+  std::memcpy(p + 38, "Gleis 4", 7);
+  out_len = 2 + kLegacyRecordV2;
+}
 
 funkmelder::DecodedFrame frameFor(uint8_t last, uint16_t sequence, uint8_t channels, uint8_t mask) {
   funkmelder::DecodedFrame frame;
@@ -105,6 +148,41 @@ void test_assignment_parser() {
   TEST_ASSERT_EQUAL_STRING("Gleis 1", form.name);
 }
 
+void test_deserialize_registry_store_v1_blob() {
+  uint8_t blob[2 + kLegacyRecordV1];
+  std::size_t len = 0;
+  buildRegistryV1Blob(blob, len);
+  funkmelder::NodeRegistry registry;
+  TEST_ASSERT_TRUE(registry.deserialize(blob, len));
+  TEST_ASSERT_EQUAL_UINT(1, registry.usedCount());
+  const funkmelder::NodeRecord* node = registry.at(0);
+  TEST_ASSERT_NOT_NULL(node);
+  TEST_ASSERT_EQUAL_STRING("West", node->name);
+  TEST_ASSERT_EQUAL_UINT16(11, node->base_address);
+  TEST_ASSERT_EQUAL_UINT8(2, node->channel_count);
+  TEST_ASSERT_EQUAL_STRING("", node->note);
+  TEST_ASSERT_EQUAL_STRING("", node->fw_version);
+}
+
+void test_deserialize_registry_store_v2_blob() {
+  uint8_t blob[2 + kLegacyRecordV2];
+  std::size_t len = 0;
+  buildRegistryV2Blob(blob, len);
+  funkmelder::NodeRegistry registry;
+  TEST_ASSERT_TRUE(registry.deserialize(blob, len));
+  TEST_ASSERT_EQUAL_UINT(1, registry.usedCount());
+  const funkmelder::NodeRecord* node = registry.at(0);
+  TEST_ASSERT_NOT_NULL(node);
+  funkmelder::MacAddress mac{};
+  mac.bytes[5] = 0x51;
+  TEST_ASSERT_TRUE(node->mac == mac);
+  TEST_ASSERT_EQUAL_STRING("nEA51", node->name);
+  TEST_ASSERT_EQUAL_STRING("Gleis 4", node->note);
+  TEST_ASSERT_EQUAL_UINT16(17, node->base_address);
+  TEST_ASSERT_EQUAL_UINT8(3, node->channel_count);
+  TEST_ASSERT_EQUAL_STRING("", node->fw_version);
+}
+
 void test_firmware_version_persists_in_registry_v3() {
   funkmelder::NodeRegistry registry;
   funkmelder::MacAddress mac{};
@@ -166,6 +244,8 @@ int runTests() {
   RUN_TEST(test_sequence_restart_is_not_counted_as_gap);
   RUN_TEST(test_duplicate_sequence_and_gap);
   RUN_TEST(test_manual_assign_rejects_overlap_and_persists);
+  RUN_TEST(test_deserialize_registry_store_v1_blob);
+  RUN_TEST(test_deserialize_registry_store_v2_blob);
   RUN_TEST(test_firmware_version_persists_in_registry_v3);
   RUN_TEST(test_assignment_parser);
   RUN_TEST(test_resize_shrink_keeps_base_and_grow_moves_when_blocked);

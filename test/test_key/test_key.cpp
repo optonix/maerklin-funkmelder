@@ -176,6 +176,31 @@ void test_secret_generation_and_legacy_default() {
   TEST_ASSERT_FALSE(funkmelder::generatePrintableSecret(a, 8, seqRng));
 }
 
+void test_legacy_gateway_config_without_key_rollover_fields() {
+  const char* text =
+      "espnow_channel=6\nwifi_fallback=0\nwifi_ssid=Anlage\nwifi_psk=secret\n"
+      "udp_port=21105\nhostname=funkmelder\nsecret=OwnKeyOwnKeyOwn1\n";
+  funkmelder::GatewayConfig parsed;
+  TEST_ASSERT_TRUE(funkmelder::parseGatewayConfig(text, parsed));
+  TEST_ASSERT_EQUAL_UINT8(6, parsed.espnow_channel);
+  TEST_ASSERT_EQUAL_STRING("OwnKeyOwnKeyOwn1", parsed.secret);
+  TEST_ASSERT_EQUAL_STRING("", parsed.previous_secret);
+  TEST_ASSERT_EQUAL_STRING("", parsed.pending_secret);
+}
+
+void test_legacy_node_config_without_key_rollover_fields() {
+  const char* text =
+      "name=West\nchannels=2\ngateway=AA:BB:CC:DD:EE:01\nwifi_channel=6\n"
+      "secret=funkmelder\ninstall_id=12345\n";
+  funkmelder::NodeConfig parsed;
+  TEST_ASSERT_TRUE(funkmelder::parseNodeConfig(text, parsed));
+  TEST_ASSERT_EQUAL_STRING("West", parsed.name);
+  TEST_ASSERT_EQUAL_UINT8(2, parsed.channel_count);
+  TEST_ASSERT_EQUAL_STRING("", parsed.pending_secret);
+  TEST_ASSERT_EQUAL_STRING("", parsed.previous_secret);
+  TEST_ASSERT_EQUAL_UINT32(12345, parsed.installation_id);
+}
+
 void test_secret_persists_in_gateway_and_node_config() {
   funkmelder::GatewayConfig gw = funkmelder::defaultGatewayConfig();
   std::snprintf(gw.secret, sizeof(gw.secret), "OwnKeyOwnKeyOwn1");
@@ -730,6 +755,8 @@ void test_fleet_canary_stops_on_failure() {
 int runTests() {
   UNITY_BEGIN();
   RUN_TEST(test_secret_generation_and_legacy_default);
+  RUN_TEST(test_legacy_gateway_config_without_key_rollover_fields);
+  RUN_TEST(test_legacy_node_config_without_key_rollover_fields);
   RUN_TEST(test_secret_persists_in_gateway_and_node_config);
   RUN_TEST(test_backup_roundtrip_with_secret_and_v1);
   RUN_TEST(test_key_command_roundtrip_hides_payload);

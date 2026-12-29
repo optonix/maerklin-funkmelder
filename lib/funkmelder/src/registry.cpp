@@ -425,11 +425,15 @@ bool NodeRegistry::fits(const MacAddress& mac, uint16_t base, uint8_t count) con
 }
 
 bool NodeRegistry::deserialize(const uint8_t* data, std::size_t length) {
-  if (data == nullptr || length < 2 || (data[0] != 1 && data[0] != kStoreVersion)) {
+  if (data == nullptr || length < 2) {
     return false;
   }
-  const std::size_t record = data[0] == 1 ? kRecordV1
-                           : (data[0] == 2 ? kRecordV2 : kRegistryRecordBytes);
+  const uint8_t store_version = data[0];
+  if (store_version != 1 && store_version != 2 && store_version != kStoreVersion) {
+    return false;
+  }
+  const std::size_t record = store_version == 1 ? kRecordV1
+                           : (store_version == 2 ? kRecordV2 : kRegistryRecordBytes);
   const uint8_t count = data[1];
   if (count > kMaxNodes || length < 2 + static_cast<std::size_t>(count) * record) {
     return false;

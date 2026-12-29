@@ -9,6 +9,7 @@
 
 ### Fixed
 
+- **Registry nach OTA:** Gateway v0.3.1 lädt Registry-Blobs der Speicherversionen 1, 2 und 3 (v0.3.0 schreibt Version 2).
 - **Knoten-OTA Abschlusszeile:** Erfolg und Fehler frieren Dauer und Zeitpunkt am Gateway ein (`finished_ms`, strukturierte JSON-Felder). Die UI zeigt **Aktualisiert auf vX um HH:MM, Dauer N s** ohne laufenden Sekundenzähler; nach 10 Minuten normale Karte.
 
 ## v0.3.0 — 2026-12-29
