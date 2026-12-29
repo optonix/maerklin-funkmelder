@@ -60,7 +60,10 @@ die Einrichtung stehen in [wlan.md](wlan.md).
   zuletzt guten), jeweils mit einem kurzen Probe. Danach wartet er länger, bis
   höchstens 5 Minuten, und versucht es erneut. Der gefundene Kanal wird ins
   LittleFS geschrieben.
-- Der Router sollte auf einen festen Kanal 1, 6 oder 11 gestellt werden.
+- **Routerkanal festlegen:** Autokanal am 2,4-GHz-WLAN kann während des
+  automatischen Zugbetriebs (iTrain, Rocrail) zu blinden Belegtmeldern führen —
+  siehe [wlan.md](wlan.md#wichtig-fester-24-ghz-kanal-am-router). Feste Kanäle
+  **1, 6 oder 11** empfohlen.
 - Nach Light-Sleep setzt der Knoten den gespeicherten Kanal neu, bevor er sendet.
 - Ein WT32-ETH01 bleibt als optionale Umgebung `gateway` baubar. Dort ist der
   ESP-NOW-Kanal fest, weil kein Router den Kanal vorgibt.
