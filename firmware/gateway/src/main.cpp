@@ -63,6 +63,8 @@ void setup() {
   if (!g_radio.begin(channel, lock_channel)) {
     Serial.println("ESP-NOW init failed");
   }
+  const funkmelder::MacAddress boot_mac = ownMac();
+  funkmelder::logRadioBootState(boot_mac, channel);
   if (!g_udp.begin(config.udp_port)) {
     Serial.println("UDP bind failed");
   }
@@ -71,7 +73,7 @@ void setup() {
   g_app->setEventLog(&g_log);
   g_log.add(millis(), funkmelder::LogSource::Gateway, nullptr, funkmelder::LogCategory::System,
             funkmelder::LogLevel::Info, "Gateway gestartet");
-  g_app->setIdentity(ownMac());
+  g_app->setIdentity(boot_mac);
   g_app->setSharedSecret(config.secret);
   g_app->observeChannel(channel, millis());
   g_app->startLearnWindow(millis());

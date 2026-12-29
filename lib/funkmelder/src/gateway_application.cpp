@@ -48,9 +48,14 @@ void GatewayApplication::logText(LogSource src, const MacAddress* mac, LogCatego
 void GatewayApplication::logFrame(const DecodedFrame& frame, int8_t rssi, bool outbound,
                                   bool send_ok) {
   char text[64];
+  uint8_t log_channel = frame.wifi_channel;
+  if (frame.type == PacketType::Info) {
+    // Info firmware text overwrites byte 15; use the live ESP-NOW channel instead.
+    log_channel = beacons_.channel();
+  }
   std::snprintf(text, sizeof(text), "%s %s ch=%u seq=%u rssi=%d%s",
-                outbound ? "TX" : "RX", packetTypeName(frame.type), frame.wifi_channel,
-                frame.sequence, static_cast<int>(rssi), outbound ? (send_ok ? " ok" : " fail") : "");
+                outbound ? "TX" : "RX", packetTypeName(frame.type), log_channel, frame.sequence,
+                static_cast<int>(rssi), outbound ? (send_ok ? " ok" : " fail") : "");
   logText(outbound ? LogSource::Gateway : LogSource::Node, &frame.node_id, LogCategory::EspNow,
           LogLevel::Debug, text);
 }

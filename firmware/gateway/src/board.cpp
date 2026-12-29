@@ -7,9 +7,7 @@ GatewayRadio* GatewayRadio::instance_ = nullptr;
 namespace {
 
 void lockEspNowChannel(uint8_t channel) {
-  esp_wifi_set_promiscuous(true);
   esp_wifi_set_channel(channel, WIFI_SECOND_CHAN_NONE);
-  esp_wifi_set_promiscuous(false);
 }
 
 }  // namespace
@@ -58,6 +56,30 @@ bool startEthernet(uint8_t& espnow_channel, const GatewayConfig& config) {
   lockEspNowChannel(config.espnow_channel);
   espnow_channel = config.espnow_channel;
   return false;
+}
+
+void logRadioBootState(const MacAddress& beacon_mac, uint8_t channel) {
+  uint8_t sta[6] = {};
+  uint8_t ap[6] = {};
+  esp_wifi_get_mac(WIFI_IF_STA, sta);
+  esp_wifi_get_mac(WIFI_IF_AP, ap);
+  wifi_mode_t mode = WIFI_MODE_NULL;
+  esp_wifi_get_mode(&mode);
+  bool promisc = true;
+  esp_wifi_get_promiscuous(&promisc);
+  char sta_text[20];
+  char ap_text[20];
+  char beacon_text[20];
+  MacAddress sta_mac{};
+  MacAddress ap_mac{};
+  std::memcpy(sta_mac.bytes, sta, 6);
+  std::memcpy(ap_mac.bytes, ap, 6);
+  formatMac(sta_mac, sta_text, sizeof(sta_text));
+  formatMac(ap_mac, ap_text, sizeof(ap_text));
+  formatMac(beacon_mac, beacon_text, sizeof(beacon_text));
+  Serial.printf("radio boot sta=%s ap=%s beacon=%s wifi_mode=%u espnow_ch=%u promisc=%d\n",
+                sta_text, ap_text, beacon_text, static_cast<unsigned>(mode),
+                static_cast<unsigned>(channel), promisc ? 1 : 0);
 }
 
 }  // namespace funkmelder

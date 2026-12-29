@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.2.7 — 2025-12-29
+
+### Fixed
+
+- **Gateway ESP-NOW unicast ACK:** Leave Wi-Fi promiscuous mode off on the gateway. Sniffer mode (used only for RSSI) prevented the MAC layer from ACKing node unicasts, so ESP8266 nodes fell back to broadcast while beacons still worked.
+- **Gateway log:** Info frames log the real ESP-NOW channel instead of a corrupted `wifi_channel` byte (firmware text overwrites that field in the wire format).
+
+### Added
+
+- Gateway serial line at boot: STA MAC, AP MAC, beacon MAC, Wi-Fi mode, ESP-NOW channel, promiscuous flag.
+
 ## v0.2.6 — 2025-12-29
 
 ### Fixed
