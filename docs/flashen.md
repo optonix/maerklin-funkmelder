@@ -137,3 +137,18 @@ esptool.py --chip esp32 --port /dev/ttyUSB0 --baud 460800 \
 ```
 
 Ein Hängen im falschen OTA-Slot behebt das `-full.bin` an Adresse 0.
+
+### Gateway-OTA von v0.3.1 auf v0.4.0
+
+v0.4.0 wechselt den ESP32-Core, nicht die Partitionstabelle. `default.csv` ist
+dieselbe wie unter Arduino-ESP32 2.0.14: `app0`/`app1` je `0x140000` Bytes,
+LittleFS (`spiffs`) ab `0x290000`, NVS bei `0x9000`. Das Gateway-OTA schreibt
+nur das Anwendungsabbild in den freien Slot. Die Partitionstabelle auf dem
+Gerät bleibt die von v0.3.1. Deshalb muss `funkmelder-gateway-*-ota.bin` in
+`0x140000` passen; ein Partitionswechsel wäre ohne Kabel-Flash nicht möglich.
+
+LittleFS-Pfade `/registry` und `/gateway.cfg` sowie der NVS-Namensraum
+`funkmelder` (SSID, PSK, Schlüssel, Hostname, Admin) bleiben unverändert.
+Registry-Blobs der Versionen 1–3 und Sicherungen der Versionen 1–2 lädt v0.4.0
+weiter. Host-Nachweis: `test_v031_registry_config_and_backup_formats_still_load`
+zusammen mit den bestehenden Registry- und Backup-Tests.

@@ -4,6 +4,7 @@ namespace funkmelder {
 
 GatewayRadio* GatewayRadio::instance_ = nullptr;
 
+#if !defined(FUNKMELDER_GATEWAY_WIFI)
 namespace {
 
 void lockEspNowChannel(uint8_t channel) {
@@ -11,7 +12,9 @@ void lockEspNowChannel(uint8_t channel) {
 }
 
 }  // namespace
+#endif
 
+#if !defined(FUNKMELDER_GATEWAY_WIFI)
 bool startEthernet(uint8_t& espnow_channel, const GatewayConfig& config) {
   WiFi.persistent(false);
   WiFi.mode(WIFI_STA);
@@ -20,7 +23,7 @@ bool startEthernet(uint8_t& espnow_channel, const GatewayConfig& config) {
 
   // WT32-ETH01: LAN8720, PHY address 1, power GPIO16, MDC GPIO23, MDIO GPIO18,
   // 50 MHz clock is an input on GPIO0. GPIO0 must stay free for that clock.
-  const bool began = ETH.begin(1, 16, 23, 18, ETH_PHY_LAN8720, ETH_CLOCK_GPIO0_IN);
+  const bool began = ETH.begin(ETH_PHY_LAN8720, 1, 23, 18, 16, ETH_CLOCK_GPIO0_IN);
   Serial.printf("ETH.begin %s\n", began ? "ok" : "failed");
 
   const uint32_t started = millis();
@@ -57,6 +60,7 @@ bool startEthernet(uint8_t& espnow_channel, const GatewayConfig& config) {
   espnow_channel = config.espnow_channel;
   return false;
 }
+#endif
 
 void logRadioBootState(const MacAddress& beacon_mac, uint8_t channel) {
   uint8_t sta[6] = {};

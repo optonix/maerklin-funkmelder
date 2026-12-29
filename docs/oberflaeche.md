@@ -5,7 +5,7 @@ Nachladen. HTML, CSS und Skript stecken gzip-komprimiert in der Firmware.
 Hell und Dunkel folgen dem System und lassen sich umschalten. Auf dem Telefon
 und am Rechner ist es dieselbe Seite.
 
-- Übersicht: Karten mit Name, Ort, Lampen je Eingang, RSSI, Spannung, Firmware,
+- Übersicht: Karten mit Name, Ort, Lampen je Eingang, RSSI (dBm je ESP-NOW-Paket), Spannung, Firmware,
   letzter Meldung und einem Hinweis auf Lücken. Das Suchfeld filtert sofort.
   Die Karten kommen per WebSocket, ersatzweise alle zwei Sekunden per Abruf.
 - Knoten: Name, Ort, Eingänge 1…4, R-BUS-Start. Vor dem Speichern prüft die

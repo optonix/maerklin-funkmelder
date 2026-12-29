@@ -14,7 +14,17 @@ fi
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 PACKAGES="${PLATFORMIO_CORE_DIR:-${HOME}/.platformio}/packages"
-ESPTOOL="${PACKAGES}/tool-esptoolpy/esptool.py"
+# Arduino-ESP32 3 / PlatformIO 8 ships esptool v5 as a binary named esptool.
+if [[ -x "${PACKAGES}/tool-esptool/esptool" ]]; then
+  ESPTOOL="${PACKAGES}/tool-esptool/esptool"
+  ESPTOOL_MERGE=(merge-bin)
+elif [[ -f "${PACKAGES}/tool-esptoolpy/esptool.py" ]]; then
+  ESPTOOL="${PACKAGES}/tool-esptoolpy/esptool.py"
+  ESPTOOL_MERGE=(merge_bin)
+else
+  ESPTOOL=""
+  ESPTOOL_MERGE=()
+fi
 BOOT_APP0="${PACKAGES}/framework-arduinoespressif32/tools/partitions/boot_app0.bin"
 NODE_BIN="${ROOT}/.pio/build/node/firmware.bin"
 OUT="${ROOT}/dist"
@@ -34,10 +44,14 @@ package_gateway() {
     fi
   done
   cp "${app}" "${ota}"
-  python3 "${ESPTOOL}" --chip esp32 merge_bin \
-    --flash_mode "${mode}" \
-    --flash_freq "${freq}" \
-    --flash_size 4MB \
+  local esptool_cmd=("${ESPTOOL}")
+  if [[ "${ESPTOOL}" == *.py ]]; then
+    esptool_cmd=(python3 "${ESPTOOL}")
+  fi
+  "${esptool_cmd[@]}" --chip esp32 "${ESPTOOL_MERGE[@]}" \
+    --flash-mode "${mode}" \
+    --flash-freq "${freq}" \
+    --flash-size 4MB \
     --target-offset 0x0 \
     --output "${full}" \
     0x1000 "${boot}" \
@@ -66,7 +80,7 @@ print(f"ok {name} factory {len(full)} bytes at 0x0 ({sys.argv[2] and ''})")
 PY
 }
 
-if [[ ! -f "${ESPTOOL}" || ! -f "${BOOT_APP0}" || ! -f "${NODE_BIN}" ]]; then
+if [[ -z "${ESPTOOL}" || ! -e "${ESPTOOL}" || ! -f "${BOOT_APP0}" || ! -f "${NODE_BIN}" ]]; then
   echo "missing esptool, boot_app0, or node firmware" >&2
   echo "run: FW_VERSION=${TAG} pio run -e node -e gateway_esp32dev -e gateway" >&2
   exit 1

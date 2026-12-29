@@ -6,6 +6,7 @@
 #include "funkmelder/node_image_job.hpp"
 
 #include <FS.h>
+#include <WiFi.h>
 #include <WebServer.h>
 #include <WebSocketsServer.h>
 

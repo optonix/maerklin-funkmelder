@@ -897,7 +897,7 @@ void StatusSite::handleNodeImageDownload() {
   server_.setContentLength(total);
   server_.send(200, "application/octet-stream", "");
   const uint32_t dl_start = millis();
-  WiFiClient client = server_.client();
+  NetworkClient client = server_.client();
   static uint8_t buffer[512];
   int64_t sent = 0;
   while (file.available()) {

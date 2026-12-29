@@ -1,5 +1,6 @@
 #include <unity.h>
 
+#include "funkmelder/config.hpp"
 #include "funkmelder/registry.hpp"
 #include "funkmelder/status_api.hpp"
 
@@ -205,6 +206,58 @@ void test_firmware_version_persists_in_registry_v3() {
   TEST_ASSERT_TRUE(restored.dirty());
 }
 
+void test_v031_registry_config_and_backup_formats_still_load() {
+  // Gateway OTA from v0.3.1 keeps LittleFS files and NVS. Formats stay readable.
+  uint8_t v2[2 + kLegacyRecordV2];
+  std::size_t v2_len = 0;
+  buildRegistryV2Blob(v2, v2_len);
+  funkmelder::NodeRegistry from_v2;
+  TEST_ASSERT_TRUE(from_v2.deserialize(v2, v2_len));
+  TEST_ASSERT_EQUAL_STRING("nEA51", from_v2.at(0)->name);
+
+  funkmelder::NodeRegistry current;
+  funkmelder::MacAddress mac{};
+  mac.bytes[5] = 0x51;
+  TEST_ASSERT_TRUE(current.assign(mac, 17, 3, "nEA51"));
+  TEST_ASSERT_TRUE(current.setMeta(mac, "nEA51", "Gleis 4"));
+  TEST_ASSERT_TRUE(current.setFirmwareVersion(mac, "v0.3.1"));
+  uint8_t blob[funkmelder::kRegistryStoreBytes];
+  const std::size_t n = current.serialize(blob, sizeof(blob));
+  TEST_ASSERT_TRUE(n > 2);
+  TEST_ASSERT_EQUAL_UINT8(3, blob[0]);
+  funkmelder::NodeRegistry restored;
+  TEST_ASSERT_TRUE(restored.deserialize(blob, n));
+  TEST_ASSERT_EQUAL_STRING("v0.3.1", restored.find(mac)->fw_version);
+  TEST_ASSERT_EQUAL_STRING("Gleis 4", restored.find(mac)->note);
+
+  const char* cfg_v031 =
+      "espnow_channel=6\nwifi_fallback=1\nwifi_ssid=Anlage\nwifi_psk=geheim\n"
+      "udp_port=21105\nhostname=funkmelder-gw\nsecret=OwnKeyOwnKeyOwn1\n"
+      "previous_secret=\npending_secret=\n";
+  funkmelder::GatewayConfig cfg;
+  TEST_ASSERT_TRUE(funkmelder::parseGatewayConfig(cfg_v031, cfg));
+  TEST_ASSERT_EQUAL_UINT8(6, cfg.espnow_channel);
+  TEST_ASSERT_TRUE(cfg.wifi_fallback);
+  TEST_ASSERT_EQUAL_STRING("Anlage", cfg.wifi_ssid);
+  TEST_ASSERT_EQUAL_STRING("OwnKeyOwnKeyOwn1", cfg.secret);
+  char written[384];
+  TEST_ASSERT_TRUE(funkmelder::writeGatewayConfig(cfg, written, sizeof(written)));
+  TEST_ASSERT_NOT_NULL(std::strstr(written, "espnow_channel=6"));
+  TEST_ASSERT_NOT_NULL(std::strstr(written, "secret=OwnKeyOwnKeyOwn1"));
+
+  char backup[1024];
+  TEST_ASSERT_TRUE(funkmelder::writeMappingBackup(restored, "OwnKeyOwnKeyOwn1", backup,
+                                                 sizeof(backup)) > 0);
+  TEST_ASSERT_NOT_NULL(std::strstr(backup, "\"version\":2"));
+  funkmelder::NodeRegistry imported;
+  char error[64];
+  char secret[32];
+  TEST_ASSERT_TRUE(funkmelder::restoreMappingBackup(imported, backup, error, sizeof(error), secret,
+                                                   sizeof(secret)));
+  TEST_ASSERT_EQUAL_STRING("OwnKeyOwnKeyOwn1", secret);
+  TEST_ASSERT_EQUAL_STRING("nEA51", imported.find(mac)->name);
+}
+
 void test_resize_shrink_keeps_base_and_grow_moves_when_blocked() {
   funkmelder::NodeRegistry registry;
   funkmelder::MacAddress a{};
@@ -247,6 +300,7 @@ int runTests() {
   RUN_TEST(test_deserialize_registry_store_v1_blob);
   RUN_TEST(test_deserialize_registry_store_v2_blob);
   RUN_TEST(test_firmware_version_persists_in_registry_v3);
+  RUN_TEST(test_v031_registry_config_and_backup_formats_still_load);
   RUN_TEST(test_assignment_parser);
   RUN_TEST(test_resize_shrink_keeps_base_and_grow_moves_when_blocked);
   return UNITY_END();

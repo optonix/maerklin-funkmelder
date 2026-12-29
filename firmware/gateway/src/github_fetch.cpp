@@ -9,6 +9,7 @@
 #include <HTTPClient.h>
 #include <LittleFS.h>
 #include <Update.h>
+#include <WiFi.h>
 #include <WiFiClientSecure.h>
 
 #include <cstdio>
@@ -188,7 +189,7 @@ bool streamGithubHttps(const char* url, bool (*write_chunk)(const uint8_t* data,
         std::snprintf(error, error_cap, "HTTP %d", code);
       }
     } else {
-      WiFiClient* stream = http->getStreamPtr();
+      NetworkClient* stream = http->getStreamPtr();
       const int content_len = http->getSize();
       const int64_t total_bytes =
           content_len > 0 ? static_cast<int64_t>(content_len) : static_cast<int64_t>(-1);

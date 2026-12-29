@@ -7,7 +7,10 @@
 #include "funkmelder/protocol.hpp"
 
 #include <Arduino.h>
+#if !defined(FUNKMELDER_GATEWAY_WIFI)
+#include <SPI.h>
 #include <ETH.h>
+#endif
 #include <LittleFS.h>
 #include <WiFi.h>
 #include <WiFiUdp.h>
@@ -129,8 +132,8 @@ public:
     if (lock_channel_) {
       esp_wifi_set_channel(channel_, WIFI_SECOND_CHAN_NONE);
     }
-    // Promiscuous mode must stay off: with it enabled the MAC layer does not
-    // ACK ESP-NOW unicasts addressed to this STA, so nodes see send failures.
+    // Promiscuous mode stays off so the MAC layer ACKs ESP-NOW unicasts.
+    // Per-packet RSSI comes from esp_now_recv_info_t::rx_ctrl (Arduino-ESP32 3.x).
     esp_wifi_set_promiscuous(false);
     esp_wifi_set_ps(WIFI_PS_NONE);
     WiFi.setSleep(false);
@@ -192,25 +195,28 @@ public:
   uint8_t channel() const { return channel_; }
 
 private:
-  static void onReceive(const uint8_t* mac, const uint8_t* data, int len) {
-    if (instance_ == nullptr || mac == nullptr || data == nullptr || len <= 0 ||
-        static_cast<std::size_t>(len) > kAirCapacity) {
+  static void onReceive(const esp_now_recv_info_t* info, const uint8_t* data, int len) {
+    if (instance_ == nullptr || info == nullptr || info->src_addr == nullptr || data == nullptr ||
+        len <= 0 || static_cast<std::size_t>(len) > kAirCapacity) {
       return;
     }
-    constexpr int8_t rx_rssi = 0;
+    int8_t rx_rssi = 0;
+    if (info->rx_ctrl != nullptr) {
+      rx_rssi = info->rx_ctrl->rssi;
+    }
     portENTER_CRITICAL(&instance_->mux_);
-    instance_->rx_.push(mac, data, static_cast<std::size_t>(len), rx_rssi);
+    instance_->rx_.push(info->src_addr, data, static_cast<std::size_t>(len), rx_rssi);
     portEXIT_CRITICAL(&instance_->mux_);
   }
 
-  static void onSend(const uint8_t* mac, esp_now_send_status_t status) {
-    if (instance_ == nullptr || mac == nullptr) {
+  static void onSend(const esp_now_send_info_t* tx_info, esp_now_send_status_t status) {
+    if (instance_ == nullptr || tx_info == nullptr || tx_info->des_addr == nullptr) {
       return;
     }
     portENTER_CRITICAL(&instance_->mux_);
     const uint8_t next = static_cast<uint8_t>((instance_->tx_head_ + 1) % kTxStatusSlots);
     if (next != instance_->tx_tail_) {
-      std::memcpy(instance_->tx_queue_[instance_->tx_head_].dest.bytes, mac, 6);
+      std::memcpy(instance_->tx_queue_[instance_->tx_head_].dest.bytes, tx_info->des_addr, 6);
       instance_->tx_queue_[instance_->tx_head_].ok = status == ESP_NOW_SEND_SUCCESS;
       instance_->tx_head_ = next;
     }

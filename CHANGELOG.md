@@ -1,5 +1,18 @@
 # Changelog
 
+## v0.4.0 — 2026-12-29
+
+### Changed
+
+- **Gateway-Plattform:** Beide Gateway-Umgebungen (`gateway_esp32dev`, `gateway`) nutzen PlatformIO `espressif32@8.0.0` mit Arduino-ESP32 **3.3.12** (ESP-IDF v5.5.5). PlatformIO 9.0.0 wäre Arduino 4.0.0 und bleibt außen vor. Der Melder bleibt auf `espressif8266@4.2.1`.
+- **ESP-NOW auf Arduino 3:** Empfang über `esp_now_recv_info_t`, Sende-Callback über `esp_now_send_info_t`. RSSI kommt wieder paketweise aus `rx_ctrl`, ohne Promiscuous-Modus, und steht wieder in der Oberfläche.
+- **OTA-Partition unverändert:** `default.csv` bleibt gleich (App-Slots `0x140000`, LittleFS ab `0x290000`). Ein OTA von v0.3.1 schreibt nur den App-Slot; Registry, `/gateway.cfg` und NVS `funkmelder` bleiben erhalten. Nachweis: `test_v031_registry_config_and_backup_formats_still_load`.
+- **Protokoll unverändert:** Melder v0.2.x und v0.3.x bleiben kompatibel, einschließlich Knoten-OTA, Info-wanted, Schlüsselwechsel und Notfall-Übernahme. Invarianten I1 und I2 gelten weiter.
+
+### Fixed
+
+- **Einstellungen:** Die WLAN-Karte streckt sich nicht mehr auf die Höhe der Anlagen-Karte. SSID, Passwort und Speichern behalten normale Größe.
+
 ## v0.3.1 — 2026-12-29
 
 ### Added
