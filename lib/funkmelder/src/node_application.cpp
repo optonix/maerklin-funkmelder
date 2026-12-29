@@ -1,9 +1,11 @@
 #include "funkmelder/node_application.hpp"
 
+#include "funkmelder/firmware_version.hpp"
 #include "funkmelder/node_air_log.hpp"
 
 #include <cstdio>
 #include <cstring>
+
 
 namespace funkmelder {
 namespace {
@@ -32,6 +34,10 @@ NodeApplication::NodeApplication(NodeConfig config, MacAddress self,
   for (uint8_t i = 0; i < kMaxChannels; ++i) {
     gpios_[i] = channel_gpios != nullptr ? channel_gpios[i] : kContactGpios[i];
   }
+#if defined(FUNKMELDER_NODE_BROADCAST_DEFAULT) && !defined(FUNKMELDER_NODE_UNICAST)
+  broadcast_send_mode_ = true;
+#endif
+  info_pending_ = true;
 }
 
 bool NodeApplication::takePersist(NodeConfig& out) {
@@ -56,6 +62,16 @@ void NodeApplication::handleAir(const uint8_t* data, std::size_t length, uint32_
     }
     if (command.command == kCommandUpdateFirmware) {
       channel_.noteAck(command.sequence, channel_.channel(), now_ms);
+      if (command.firmware_target[0] != '\0' &&
+          firmwareVersionsMatch(config_.firmware, command.firmware_target)) {
+        return;
+      }
+      if (info_pending_) {
+        pending_ota_ = true;
+        std::snprintf(pending_ota_target_, sizeof(pending_ota_target_), "%s",
+                      command.firmware_target[0] != '\0' ? command.firmware_target : "");
+        return;
+      }
       ota_requested_ = true;
       return;
     }
@@ -87,6 +103,7 @@ void NodeApplication::handleAir(const uint8_t* data, std::size_t length, uint32_
         config_.installation_id = frame.uptime_ms;
         identity_dirty_ = true;
         controller_.setConfig(config_);
+        info_pending_ = true;
       }
       channel_.noteBeacon(frame.wifi_channel, now_ms);
     } else {
@@ -100,11 +117,7 @@ void NodeApplication::firmwareLabel(char* out, std::size_t cap) const {
   if (out == nullptr || cap == 0) {
     return;
   }
-  if (broadcast_send_mode_) {
-    std::snprintf(out, cap, "%s+bc", config_.firmware);
-  } else {
-    std::snprintf(out, cap, "%s", config_.firmware);
-  }
+  std::snprintf(out, cap, "%s", config_.firmware);
 }
 
 bool NodeApplication::handleSendFailure(uint32_t now_ms) {
@@ -117,10 +130,12 @@ bool NodeApplication::handleSendFailure(uint32_t now_ms) {
     }
     NODE_AIR_LOG("unicast fail miss=%u streak=%u bcast=%u", channel_.misses(),
                  unicast_fail_streak_, broadcast_send_mode_ ? 1u : 0u);
+#if !defined(FUNKMELDER_NODE_BROADCAST_DEFAULT) || defined(FUNKMELDER_NODE_UNICAST)
     if (!broadcast_send_mode_ && unicast_fail_streak_ >= 3) {
       broadcast_send_mode_ = true;
       NODE_AIR_LOG("air mode -> broadcast (beacons still heard)");
     }
+#endif
     if (!broadcast_send_mode_) {
       controller_.forceSend();
       return true;
@@ -180,6 +195,7 @@ NodeStep NodeApplication::poll() {
   if (step.persist) {
     channel_dirty_ = true;
     config_.wifi_channel = channel_.channel();
+    info_pending_ = true;
   }
   if (config_.gateway.isZero() && channel_.failedScans() >= 2 &&
       step.mode == ChannelMode::ScanBackoff) {
@@ -188,8 +204,10 @@ NodeStep NodeApplication::poll() {
   }
 
   if (step.send_probe) {
+#if !defined(FUNKMELDER_NODE_BROADCAST_DEFAULT) || defined(FUNKMELDER_NODE_UNICAST)
     broadcast_send_mode_ = false;
     unicast_fail_streak_ = 0;
+#endif
     NODE_AIR_LOG("channel rescan probe ch=%u", step.channel);
     DecodedFrame probe;
     probe.type = PacketType::Probe;
@@ -235,15 +253,26 @@ NodeStep NodeApplication::poll() {
       dest = broadcastAddress();
     }
     radio_.start(channel_.channel(), false);
-    char fw_label[12];
-    firmwareLabel(fw_label, sizeof(fw_label));
-    uint8_t info[kFrameSize];
-    if (encodeInfo(self_, channel_.channel(), fw_label, info)) {
-      if (!radio_.send(dest, info, kFrameSize)) {
-        handleSendFailure(now);
-        radio_.stop();
-        power_.lightSleep(config_.sample_period_ms, -1, false);
-        return NodeStep::Sampling;
+    if (info_pending_) {
+      char fw_label[12];
+      firmwareLabel(fw_label, sizeof(fw_label));
+      uint8_t info[kFrameSize];
+      if (encodeInfo(self_, channel_.channel(), fw_label, info)) {
+        if (!radio_.send(dest, info, kFrameSize)) {
+          handleSendFailure(now);
+          radio_.stop();
+          power_.lightSleep(config_.sample_period_ms, -1, false);
+          return NodeStep::Sampling;
+        }
+      }
+      info_pending_ = false;
+      if (pending_ota_) {
+        if (pending_ota_target_[0] == '\0' ||
+            !firmwareVersionsMatch(config_.firmware, pending_ota_target_)) {
+          ota_requested_ = true;
+        }
+        pending_ota_ = false;
+        pending_ota_target_[0] = '\0';
       }
     }
     const bool sent = radio_.send(dest, decision.frame, kFrameSize);

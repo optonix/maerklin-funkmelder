@@ -1,4 +1,5 @@
 #include "funkmelder/firmware_queue.hpp"
+#include "funkmelder/firmware_version.hpp"
 
 #include <cstdio>
 #include <cstring>
@@ -27,13 +28,6 @@ void FirmwareQueue::setTargetVersion(const char* version) {
     return;
   }
   std::snprintf(target_version_, sizeof(target_version_), "%s", version);
-}
-
-bool FirmwareQueue::versionMatches(const char* installed, const char* target) {
-  if (target == nullptr || target[0] == '\0' || installed == nullptr || installed[0] == '\0') {
-    return false;
-  }
-  return std::strcmp(installed, target) == 0;
 }
 
 NodeUpdateSlot* FirmwareQueue::findSlot(const MacAddress& mac) {
@@ -69,6 +63,22 @@ NodeUpdateSlot* FirmwareQueue::allocateSlot(const MacAddress& mac) {
   return nullptr;
 }
 
+void FirmwareQueue::setPhase(NodeUpdateSlot& slot, NodeOtaPhase phase, uint32_t now_ms) {
+  slot.ota_phase = phase;
+  slot.phase_ms = now_ms == 0 ? 1 : now_ms;
+}
+
+void FirmwareQueue::finishActive(const char* error_reason) {
+  NodeUpdateSlot* slot = findSlot(active_mac_);
+  if (slot != nullptr && error_reason != nullptr) {
+    slot->state = NodeUpdateState::Error;
+    std::snprintf(slot->error, sizeof(slot->error), "%s", error_reason);
+    setPhase(*slot, NodeOtaPhase::Failed, slot->phase_ms);
+  }
+  active_ = false;
+  active_mac_ = MacAddress{};
+}
+
 bool FirmwareQueue::enqueue(const MacAddress& mac, uint32_t now_ms) {
   if (mac.isZero() || !image_ready_) {
     return false;
@@ -83,6 +93,12 @@ bool FirmwareQueue::enqueue(const MacAddress& mac, uint32_t now_ms) {
   slot->state = NodeUpdateState::Queued;
   slot->started_ms = now_ms == 0 ? 1 : now_ms;
   slot->error[0] = '\0';
+  slot->command_attempts = 0;
+  slot->contact_misses = 0;
+  slot->download_bytes = -1;
+  slot->download_total = -1;
+  slot->station_ip[0] = '\0';
+  setPhase(*slot, NodeOtaPhase::Queued, now_ms);
   return true;
 }
 
@@ -93,7 +109,7 @@ std::size_t FirmwareQueue::enqueueOutdated(const NodeRegistry& registry, uint32_
     if (node == nullptr || !node->used) {
       continue;
     }
-    if (versionMatches(node->fw_version, target_version_)) {
+    if (firmwareVersionsMatch(node->fw_version, target_version_)) {
       continue;
     }
     if (enqueue(node->mac, now_ms)) {
@@ -121,32 +137,102 @@ void FirmwareQueue::startNext(uint32_t now_ms) {
     }
     slot.state = NodeUpdateState::Updating;
     slot.started_ms = now_ms == 0 ? 1 : now_ms;
+    setPhase(slot, NodeOtaPhase::WaitContact, now_ms);
     active_ = true;
     active_mac_ = slot.mac;
     return;
   }
 }
 
-bool FirmwareQueue::poll(uint32_t now_ms) {
+bool FirmwareQueue::poll(uint32_t now_ms, const NodeRegistry& registry) {
   if (active_) {
     NodeUpdateSlot* slot = findSlot(active_mac_);
     if (slot == nullptr) {
       active_ = false;
       active_mac_ = MacAddress{};
     } else {
-      const uint32_t elapsed = static_cast<uint32_t>(now_ms - slot->started_ms);
-      const uint32_t limit =
-          slot->state == NodeUpdateState::Updating ? kUpdateTimeoutMs : kContactTimeoutMs;
-      if (elapsed >= limit) {
+      const uint32_t job_elapsed = static_cast<uint32_t>(now_ms - slot->started_ms);
+      const uint32_t phase_elapsed = static_cast<uint32_t>(now_ms - slot->phase_ms);
+
+      if (job_elapsed >= kUpdateTimeoutMs) {
         slot->state = NodeUpdateState::Error;
-        std::snprintf(slot->error, sizeof(slot->error), "timeout");
+        std::snprintf(slot->error, sizeof(slot->error), "Zeitüberschreitung Gesamtvorgang");
+        setPhase(*slot, NodeOtaPhase::Failed, now_ms);
         active_ = false;
         active_mac_ = MacAddress{};
+      } else if (slot->ota_phase == NodeOtaPhase::WaitContact &&
+                 job_elapsed >= kContactTimeoutMs) {
+        slot->state = NodeUpdateState::Error;
+        std::snprintf(slot->error, sizeof(slot->error), "Knoten nicht erreichbar");
+        setPhase(*slot, NodeOtaPhase::Failed, now_ms);
+        active_ = false;
+        active_mac_ = MacAddress{};
+      } else if (slot->ota_phase == NodeOtaPhase::AwaitingNode &&
+                 phase_elapsed >= kContactTimeoutMs) {
+        if (slot->command_attempts < kMaxCommandDeliveries) {
+          setPhase(*slot, NodeOtaPhase::WaitContact, now_ms);
+        } else {
+          slot->state = NodeUpdateState::Error;
+          std::snprintf(slot->error, sizeof(slot->error), "Max. Versuche erreicht");
+          setPhase(*slot, NodeOtaPhase::Failed, now_ms);
+          active_ = false;
+          active_mac_ = MacAddress{};
+        }
+      } else if ((slot->ota_phase == NodeOtaPhase::ApOpen ||
+                  slot->ota_phase == NodeOtaPhase::AwaitingNode) &&
+                 phase_elapsed >= kContactTimeoutMs + 30000u) {
+        slot->state = NodeUpdateState::Error;
+        std::snprintf(slot->error, sizeof(slot->error), "Knoten nicht am Zugangspunkt");
+        setPhase(*slot, NodeOtaPhase::Failed, now_ms);
+        active_ = false;
+        active_mac_ = MacAddress{};
+      } else if (slot->ota_phase == NodeOtaPhase::Downloading &&
+                 phase_elapsed >= kDownloadTimeoutMs) {
+        slot->state = NodeUpdateState::Error;
+        std::snprintf(slot->error, sizeof(slot->error), "Download abgebrochen");
+        setPhase(*slot, NodeOtaPhase::Failed, now_ms);
+        active_ = false;
+        active_mac_ = MacAddress{};
+      } else if (slot->ota_phase == NodeOtaPhase::DownloadDone &&
+                 phase_elapsed >= kContactTimeoutMs) {
+        const NodeRecord* node = registry.find(active_mac_);
+        if (node != nullptr && !firmwareVersionsMatch(node->fw_version, target_version_)) {
+          slot->state = NodeUpdateState::Error;
+          std::snprintf(slot->error, sizeof(slot->error), "Alte Version gemeldet");
+          setPhase(*slot, NodeOtaPhase::Failed, now_ms);
+          active_ = false;
+          active_mac_ = MacAddress{};
+        }
       }
     }
   }
   startNext(now_ms);
   return active_;
+}
+
+bool FirmwareQueue::cancel(const MacAddress& mac) {
+  NodeUpdateSlot* slot = findSlot(mac);
+  if (slot == nullptr) {
+    return false;
+  }
+  slot->state = NodeUpdateState::Idle;
+  slot->ota_phase = NodeOtaPhase::None;
+  if (active_ && active_mac_ == mac) {
+    active_ = false;
+    active_mac_ = MacAddress{};
+  }
+  *slot = NodeUpdateSlot{};
+  return true;
+}
+
+bool FirmwareQueue::retry(const MacAddress& mac, uint32_t now_ms) {
+  NodeUpdateSlot* slot = findSlot(mac);
+  if (slot == nullptr || slot->state != NodeUpdateState::Error) {
+    return enqueue(mac, now_ms);
+  }
+  *slot = NodeUpdateSlot{};
+  slot->mac = mac;
+  return enqueue(mac, now_ms);
 }
 
 bool FirmwareQueue::activeMac(MacAddress& mac) const {
@@ -158,31 +244,129 @@ bool FirmwareQueue::activeMac(MacAddress& mac) const {
 }
 
 bool FirmwareQueue::wantsUpdate(const MacAddress& mac) const {
-  return active_ && active_mac_ == mac;
+  if (!active_ || active_mac_ != mac) {
+    return false;
+  }
+  const NodeUpdateSlot* slot = findSlot(mac);
+  if (slot == nullptr) {
+    return false;
+  }
+  if (slot->ota_phase != NodeOtaPhase::WaitContact) {
+    return false;
+  }
+  return slot->command_attempts < kMaxCommandDeliveries;
 }
 
-void FirmwareQueue::noteCommandSent(const MacAddress& mac, uint32_t now_ms) {
+void FirmwareQueue::noteNodeContact(const MacAddress& mac, uint32_t now_ms) {
   NodeUpdateSlot* slot = findSlot(mac);
   if (slot == nullptr || slot->state != NodeUpdateState::Updating) {
     return;
   }
-  slot->started_ms = now_ms == 0 ? 1 : now_ms;
+  if (slot->ota_phase == NodeOtaPhase::WaitContact) {
+    slot->started_ms = now_ms == 0 ? 1 : now_ms;
+  }
+}
+
+void FirmwareQueue::noteCommandSent(const MacAddress& mac, uint32_t now_ms, bool send_ok) {
+  NodeUpdateSlot* slot = findSlot(mac);
+  if (slot == nullptr || slot->state != NodeUpdateState::Updating) {
+    return;
+  }
+  if (send_ok) {
+    if (slot->command_attempts < 0xFFFF) {
+      ++slot->command_attempts;
+    }
+    setPhase(*slot, NodeOtaPhase::AwaitingNode, now_ms);
+    slot->contact_misses = 0;
+  } else if (slot->ota_phase == NodeOtaPhase::AwaitingNode ||
+             slot->ota_phase == NodeOtaPhase::WaitContact) {
+    if (slot->contact_misses < 0xFFFF) {
+      ++slot->contact_misses;
+    }
+  }
+}
+
+void FirmwareQueue::noteOtaApOpen(uint32_t now_ms) {
+  if (!active_) {
+    return;
+  }
+  NodeUpdateSlot* slot = findSlot(active_mac_);
+  if (slot == nullptr || slot->state != NodeUpdateState::Updating) {
+    return;
+  }
+  if (slot->ota_phase == NodeOtaPhase::AwaitingNode || slot->ota_phase == NodeOtaPhase::WaitContact ||
+      slot->ota_phase == NodeOtaPhase::ApOpen) {
+    setPhase(*slot, NodeOtaPhase::ApOpen, now_ms);
+  }
+}
+
+void FirmwareQueue::noteStationJoined(const MacAddress& mac, const char* ipv4, uint32_t now_ms) {
+  if (!active_ || !(active_mac_ == mac)) {
+    return;
+  }
+  NodeUpdateSlot* slot = findSlot(mac);
+  if (slot == nullptr || slot->state != NodeUpdateState::Updating) {
+    return;
+  }
+  if (ipv4 != nullptr) {
+    std::snprintf(slot->station_ip, sizeof(slot->station_ip), "%s", ipv4);
+  }
+  setPhase(*slot, NodeOtaPhase::NodeConnected, now_ms);
+}
+
+void FirmwareQueue::noteDownloadProgress(int64_t bytes, int64_t total) {
+  if (!active_) {
+    return;
+  }
+  NodeUpdateSlot* slot = findSlot(active_mac_);
+  if (slot == nullptr || slot->state != NodeUpdateState::Updating) {
+    return;
+  }
+  slot->download_bytes = bytes;
+  slot->download_total = total;
+  if (slot->ota_phase != NodeOtaPhase::Downloading) {
+    setPhase(*slot, NodeOtaPhase::Downloading, slot->phase_ms == 0 ? 1 : slot->phase_ms);
+  }
+}
+
+void FirmwareQueue::noteDownloadFinished(uint32_t now_ms) {
+  if (!active_) {
+    return;
+  }
+  NodeUpdateSlot* slot = findSlot(active_mac_);
+  if (slot == nullptr || slot->state != NodeUpdateState::Updating) {
+    return;
+  }
+  setPhase(*slot, NodeOtaPhase::DownloadDone, now_ms);
 }
 
 void FirmwareQueue::noteNodeVersion(const MacAddress& mac, const char* version, uint32_t now_ms) {
-  (void)now_ms;
   NodeUpdateSlot* slot = findSlot(mac);
   if (slot == nullptr) {
     return;
   }
   if (slot->state != NodeUpdateState::Updating && slot->state != NodeUpdateState::Queued) {
-    return;
+    if (slot->state == NodeUpdateState::Done) {
+      return;
+    }
   }
-  if (!versionMatches(version, target_version_)) {
+  if (!firmwareVersionsMatch(version, target_version_)) {
+    if (slot->state == NodeUpdateState::Updating &&
+        (slot->ota_phase == NodeOtaPhase::DownloadDone ||
+         slot->ota_phase == NodeOtaPhase::Downloading)) {
+      slot->state = NodeUpdateState::Error;
+      std::snprintf(slot->error, sizeof(slot->error), "Alte Version gemeldet");
+      setPhase(*slot, NodeOtaPhase::Failed, now_ms);
+      if (active_ && active_mac_ == mac) {
+        active_ = false;
+        active_mac_ = MacAddress{};
+      }
+    }
     return;
   }
   slot->state = NodeUpdateState::Done;
   slot->error[0] = '\0';
+  setPhase(*slot, NodeOtaPhase::Success, now_ms);
   if (active_ && active_mac_ == mac) {
     active_ = false;
     active_mac_ = MacAddress{};
@@ -196,6 +380,7 @@ void FirmwareQueue::noteFailure(const MacAddress& mac, const char* reason) {
   }
   slot->state = NodeUpdateState::Error;
   std::snprintf(slot->error, sizeof(slot->error), "%s", reason == nullptr ? "error" : reason);
+  setPhase(*slot, NodeOtaPhase::Failed, slot->phase_ms == 0 ? 1 : slot->phase_ms);
   if (active_ && active_mac_ == mac) {
     active_ = false;
     active_mac_ = MacAddress{};
@@ -207,8 +392,17 @@ NodeUpdateState FirmwareQueue::stateOf(const MacAddress& mac) const {
   return slot == nullptr ? NodeUpdateState::Idle : slot->state;
 }
 
+NodeOtaPhase FirmwareQueue::otaPhaseOf(const MacAddress& mac) const {
+  const NodeUpdateSlot* slot = findSlot(mac);
+  return slot == nullptr ? NodeOtaPhase::None : slot->ota_phase;
+}
+
 const NodeUpdateSlot* FirmwareQueue::slotAt(std::size_t index) const {
   return index < kMaxNodes ? &slots_[index] : nullptr;
+}
+
+const NodeUpdateSlot* FirmwareQueue::find(const MacAddress& mac) const {
+  return findSlot(mac);
 }
 
 std::size_t FirmwareQueue::usedCount() const {

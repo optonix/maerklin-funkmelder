@@ -149,6 +149,7 @@ let query = "";
 let selected = "";
 let logData = null;
 let logSince = 0;
+let logRefreshInFlight = false;
 let logRefresh = true;
 let logFilter = "all";
 let logQuery = "";
@@ -483,6 +484,8 @@ function updateLogTable() {
   updateLogStatus();
 }
 async function refreshLog(full) {
+  if (logRefreshInFlight) return;
+  logRefreshInFlight = true;
   try {
     const params = new URLSearchParams();
     if (!full && logSince) params.set("since", String(logSince));
@@ -492,16 +495,31 @@ async function refreshLog(full) {
     const data = await api("/api/logs?" + params.toString());
     if (!logData || full || !logSince) {
       logData = data;
+    } else if (data.entries && data.entries.length) {
+      logData.config = data.config;
+      const seen = new Set((logData.entries || []).map(e => e.seq));
+      for (const e of data.entries) {
+        if (e.seq != null && !seen.has(e.seq)) {
+          logData.entries.push(e);
+          seen.add(e.seq);
+        }
+      }
+      logData.entries.sort((a, b) => (a.seq || 0) - (b.seq || 0));
     } else {
       logData.config = data.config;
-      logData.entries = (logData.entries || []).concat(data.entries || []);
     }
-    if (data.config && data.config.latest_seq) logSince = data.config.latest_seq;
+    if (data.entries && data.entries.length) {
+      const tail = data.entries[data.entries.length - 1];
+      if (tail && tail.seq != null) logSince = Math.max(logSince || 0, tail.seq);
+    } else if (data.config && data.config.latest_seq) {
+      logSince = data.config.latest_seq;
+    }
     if (route === "log") {
       updateLogTable();
       syncLogConfigSelects();
     }
   } catch (e) { if (route === "log") toast(e.message); }
+  finally { logRefreshInFlight = false; }
 }
 function mountLogShell() {
   const cfg = logData && logData.config ? logData.config : { mode: "compact", melder_debug: false, melder_debug_remaining_ms: 0, latest_seq: 0 };
@@ -679,6 +697,22 @@ function statusLabel(status) {
     idle: "bereit"
   })[status] || status;
 }
+function nodeAirLabel(n) {
+  return n && n.air_broadcast ? " · Sende-Modus: Broadcast" : "";
+}
+function nodeOtaBarHtml(n) {
+  if (!n || n.status === "up-to-date" || n.status === "update-available" || n.status === "idle") return "";
+  const total = Number(n.total) || 0;
+  const bytes = Number(n.bytes) || 0;
+  const pct = total > 0 ? Math.min(100, Math.round((100 * bytes) / total)) : 0;
+  const showBar = n.ota_phase === "downloading" && total > 0;
+  return `<p class="muted">${esc(n.ota_detail || statusLabel(n.status))}${esc(nodeAirLabel(n))}</p>
+    ${showBar ? `<div class="bar"><div style="width:${pct}%"></div></div>` : ""}
+    <div class="row">
+      ${n.status === "error" ? `<button class="primary fw-retry" data-mac="${esc(n.mac)}" type="button">Erneut versuchen</button>` : ""}
+      ${["queued","updating","error"].includes(n.status) ? `<button class="fw-cancel" data-mac="${esc(n.mac)}" type="button">Abbrechen</button>` : ""}
+    </div>`;
+}
 async function loadRelease() {
   try {
     const res = await fetch("https://api.github.com/repos/optonix/maerklin-funkmelder/releases/latest");
@@ -763,9 +797,9 @@ function paintFirmware() {
   <h3>Aktive Knoten</h3>
   <div class="cards">${nodes.map(n => `<article class="card"><h2>${esc(n.name || n.mac)}</h2>
     <div class="muted">${esc(n.mac)}</div>
-    <p>Installiert ${esc(n.fw || "unbekannt")} · Ziel ${esc((firmwareInfo && firmwareInfo.target_version) || latest || "–")}</p>
-    <p class="muted">${esc(statusLabel(n.status))}</p>
-    <button class="primary upd" data-mac="${esc(n.mac)}" type="button">Diesen Knoten aktualisieren</button>
+    <p>Installiert <strong>${esc(n.fw || "unbekannt")}</strong>${esc(nodeAirLabel(n))} · Ziel ${esc((firmwareInfo && firmwareInfo.target_version) || latest || "–")}</p>
+    ${nodeOtaBarHtml(n) || `<p class="muted">${esc(statusLabel(n.status))}</p>`}
+    <button class="primary upd" data-mac="${esc(n.mac)}" type="button"${n.status==="updating"||n.status==="queued"?" disabled":""}>Diesen Knoten aktualisieren</button>
   </article>`).join("") || "<p class=muted>Noch keine übernommenen Knoten.</p>"}</div></div>`;
   if (firmwareOtaBusy()) syncFwOtaPanel();
   else setFirmwareControlsDisabled(false);
@@ -858,6 +892,14 @@ function paintFirmware() {
   };
   app.querySelectorAll(".upd").forEach(b => b.onclick = async () => {
     try { await api("/api/firmware/update", { mac: b.dataset.mac }); toast("Knoten eingereiht"); await loadFirmware(); paintFirmware(); }
+    catch (e) { toast(e.message); }
+  });
+  app.querySelectorAll(".fw-cancel").forEach(b => b.onclick = async () => {
+    try { await api("/api/firmware/cancel", { mac: b.dataset.mac }); toast("Update abgebrochen"); await loadFirmware(); paintFirmware(); }
+    catch (e) { toast(e.message); }
+  });
+  app.querySelectorAll(".fw-retry").forEach(b => b.onclick = async () => {
+    try { await api("/api/firmware/retry", { mac: b.dataset.mac }); toast("Knoten erneut eingereiht"); await loadFirmware(); paintFirmware(); }
     catch (e) { toast(e.message); }
   });
 }

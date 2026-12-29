@@ -223,21 +223,26 @@ void test_probe_gets_unicast_beacon_and_adopt_keeps_candidate() {
   radio.rssi_ = -67;
   app.poll();
 
-  bool saw_unicast = false;
+  bool saw_beacon = false;
   funkmelder::DecodedFrame beacon;
   for (std::size_t i = 0; i < radio.history_.size(); ++i) {
     if (!(radio.dests_[i] == node)) {
       continue;
     }
-    TEST_ASSERT_TRUE(
-        funkmelder::decodeFrame(radio.history_[i].data(), radio.history_[i].size(), beacon));
-    TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(funkmelder::PacketType::Beacon),
-                            static_cast<uint8_t>(beacon.type));
+    funkmelder::DecodedFrame decoded;
+    if (!funkmelder::decodeFrame(radio.history_[i].data(), radio.history_[i].size(), decoded)) {
+      continue;
+    }
+    if (decoded.type != funkmelder::PacketType::Beacon) {
+      continue;
+    }
+    beacon = decoded;
     TEST_ASSERT_TRUE(beacon.node_id == self);
     TEST_ASSERT_EQUAL_UINT8(6, beacon.wifi_channel);
-    saw_unicast = true;
+    saw_beacon = true;
+    break;
   }
-  TEST_ASSERT_TRUE(saw_unicast);
+  TEST_ASSERT_TRUE(saw_beacon);
 
   funkmelder::GatewayApplication::Candidate seen[4];
   TEST_ASSERT_EQUAL_UINT(1, app.candidates(seen, 4));

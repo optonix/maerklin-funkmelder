@@ -57,6 +57,7 @@ struct FirmwareJsonFields {
   const char* target_version = "";
   bool image_ready = false;
   bool busy = false;
+  uint32_t now_ms = 0;
 };
 
 std::size_t writeFirmwareJson(const NodeRegistry& registry, const FirmwareQueue& queue,

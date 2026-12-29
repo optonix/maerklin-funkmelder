@@ -48,6 +48,8 @@ private:
   ChannelAgent channel_;
   bool config_requested_ = false;
   bool ota_requested_ = false;
+  bool pending_ota_ = false;
+  char pending_ota_target_[12]{};
   bool remote_config_ = false;
   bool channel_dirty_ = false;
   bool identity_dirty_ = false;
@@ -57,6 +59,7 @@ private:
   uint32_t last_beacon_ms_ = 0;
   bool broadcast_send_mode_ = false;
   uint8_t unicast_fail_streak_ = 0;
+  bool info_pending_ = true;
   bool handleSendFailure(uint32_t now_ms);
   void firmwareLabel(char* out, std::size_t cap) const;
 };

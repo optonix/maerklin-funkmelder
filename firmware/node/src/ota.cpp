@@ -1,4 +1,5 @@
 #include "ota.hpp"
+#include "version.hpp"
 
 #include <ESP8266HTTPClient.h>
 #include <ESP8266WiFi.h>
@@ -25,7 +26,7 @@ bool runNodeOta(const NodeConfig& config) {
   WiFiClient client;
   ESPhttpUpdate.rebootOnUpdate(true);
   const t_httpUpdate_return result =
-      ESPhttpUpdate.update(client, "192.168.4.1", 80, "/firmware/node.bin", config.firmware);
+      ESPhttpUpdate.update(client, "192.168.4.1", 80, "/firmware/node.bin", FW_VERSION);
   (void)result;
   WiFi.disconnect();
   WiFi.mode(WIFI_OFF);

@@ -145,6 +145,13 @@ bool encodeAuthCommand(const AuthCommand& command, const char* secret,
   out[12] = command.command;
   out[13] = command.argument;
   writeLe32(out + 14, command.nonce);
+  if (command.command == kCommandUpdateFirmware && command.firmware_target[0] != '\0') {
+    std::size_t n = std::strlen(command.firmware_target);
+    if (n > 10) {
+      n = 10;
+    }
+    std::memcpy(out + 34, command.firmware_target, n);
+  }
   uint8_t mac[32];
   hmacSha256(key, key_len, out, 18, mac);
   std::memcpy(out + 18, mac, kCommandMacLength);
@@ -182,6 +189,15 @@ bool decodeAuthCommand(const uint8_t* data, std::size_t length, const char* secr
   out.command = data[12];
   out.argument = data[13];
   out.nonce = readLe32(data + 14);
+  out.firmware_target[0] = '\0';
+  if (out.command == kCommandUpdateFirmware) {
+    std::size_t n = 0;
+    while (n < 10 && data[34 + n] >= 32 && data[34 + n] < 127) {
+      out.firmware_target[n] = static_cast<char>(data[34 + n]);
+      ++n;
+    }
+    out.firmware_target[n] = '\0';
+  }
   return true;
 }
 

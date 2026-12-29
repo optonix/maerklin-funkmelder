@@ -55,6 +55,8 @@ struct AuthCommand {
   uint8_t command = kCommandEnterConfig;
   uint8_t argument = 0;
   uint32_t nonce = 0;
+  // Populated for kCommandUpdateFirmware only (bytes 34..43 on wire, not MAC’d).
+  char firmware_target[11]{};
 };
 
 #pragma pack(push, 1)

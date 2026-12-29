@@ -96,6 +96,7 @@ private:
     uint8_t command = 0;
     uint8_t argument = 0;
     uint32_t until_ms = 0;
+    char firmware_target[11]{};
   };
   RadioOrder orders_[8]{};
   Candidate candidates_[12]{};

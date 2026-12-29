@@ -14,6 +14,7 @@
 #include <Preferences.h>
 #include <Update.h>
 #include <WiFi.h>
+#include <esp_wifi.h>
 
 #include <cstdio>
 
@@ -106,6 +107,12 @@ void StatusSite::begin() {
   server_.on("/api/firmware/update", HTTP_POST, [this]() {
     if (guard()) handleFirmwareUpdate();
   });
+  server_.on("/api/firmware/cancel", HTTP_POST, [this]() {
+    if (guard()) handleFirmwareCancel();
+  });
+  server_.on("/api/firmware/retry", HTTP_POST, [this]() {
+    if (guard()) handleFirmwareRetry();
+  });
   server_.on("/api/firmware/gateway/github", HTTP_POST, [this]() {
     if (guard()) handleGatewayGithub();
   });
@@ -119,6 +126,7 @@ void StatusSite::begin() {
 
 void StatusSite::handle() {
   syncOtaAccessPoint();
+  trackOtaStations();
   drainRadioEvents();
   log_.tick(millis());
   server_.handleClient();
@@ -434,6 +442,7 @@ void StatusSite::handleFirmware() {
   fields.target_version = app_.firmwareQueue().targetVersion();
   fields.image_ready = app_.firmwareQueue().imageReady();
   fields.busy = app_.firmwareQueue().busy();
+  fields.now_ms = millis();
   char* body = new char[kJsonCap];
   if (writeFirmwareJson(app_.registry(), app_.firmwareQueue(), fields, body, kJsonCap) == 0) {
     delete[] body;
@@ -478,6 +487,33 @@ void StatusSite::handleNodeImageDone() {
   const String version = server_.arg("version");
   app_.firmwareQueue().setTargetVersion(version.length() > 0 ? version.c_str() : "unknown");
   app_.firmwareQueue().setImageReady(true);
+  server_.send(200, "text/plain; charset=utf-8", "ok");
+}
+
+void StatusSite::handleFirmwareCancel() {
+  MacAddress mac{};
+  if (!parseMac(server_.arg("mac").c_str(), mac) || !app_.firmwareQueue().cancel(mac)) {
+    server_.send(409, "text/plain; charset=utf-8", "nicht abgebrochen");
+    return;
+  }
+  log_.add(millis(), LogSource::Gateway, &mac, LogCategory::Firmware, LogLevel::Info,
+           "Knoten-Update abgebrochen");
+  server_.send(200, "text/plain; charset=utf-8", "ok");
+}
+
+void StatusSite::handleFirmwareRetry() {
+  if (!app_.firmwareQueue().imageReady()) {
+    server_.send(409, "text/plain; charset=utf-8", "kein Knoten-Abbild");
+    return;
+  }
+  MacAddress mac{};
+  if (!parseMac(server_.arg("mac").c_str(), mac) ||
+      !app_.firmwareQueue().retry(mac, millis())) {
+    server_.send(409, "text/plain; charset=utf-8", "nicht eingereiht");
+    return;
+  }
+  log_.add(millis(), LogSource::Gateway, &mac, LogCategory::Firmware, LogLevel::Info,
+           "Knoten-Update erneut eingereiht");
   server_.send(200, "text/plain; charset=utf-8", "ok");
 }
 
@@ -579,8 +615,64 @@ void StatusSite::handleNodeImageDownload() {
     server_.send(500, "text/plain; charset=utf-8", "lesen fehlgeschlagen");
     return;
   }
-  server_.streamFile(file, "application/octet-stream");
+  const size_t total = file.size();
+  app_.firmwareQueue().noteDownloadProgress(0, static_cast<int64_t>(total));
+  const char* target = app_.firmwareQueue().targetVersion();
+  if (target != nullptr && target[0] != '\0') {
+    server_.sendHeader("x-ESP8266-Version", target);
+  }
+  log_.add(millis(), LogSource::Gateway, nullptr, LogCategory::Firmware, LogLevel::Info,
+           "Knoten-Download gestartet (Beacons pausieren bis Ende)");
+  server_.setContentLength(total);
+  server_.send(200, "application/octet-stream", "");
+  const uint32_t dl_start = millis();
+  WiFiClient client = server_.client();
+  static uint8_t buffer[512];
+  int64_t sent = 0;
+  while (file.available()) {
+    const size_t chunk = file.read(buffer, sizeof(buffer));
+    if (chunk == 0) {
+      break;
+    }
+    client.write(buffer, chunk);
+    sent += static_cast<int64_t>(chunk);
+    app_.firmwareQueue().noteDownloadProgress(sent, static_cast<int64_t>(total));
+    if ((sent % 16384) == 0) {
+      yield();
+    }
+  }
   file.close();
+  app_.firmwareQueue().noteDownloadFinished(millis());
+  char line[72];
+  const uint32_t dl_ms = static_cast<uint32_t>(millis() - dl_start);
+  std::snprintf(line, sizeof(line), "Knoten-Download fertig (%lus, %lld Bytes)",
+                static_cast<unsigned long>(dl_ms / 1000u), static_cast<long long>(sent));
+  log_.add(millis(), LogSource::Gateway, nullptr, LogCategory::Firmware, LogLevel::Info, line);
+}
+
+void StatusSite::trackOtaStations() {
+  if (!ota_ap_up_) {
+    return;
+  }
+  MacAddress active{};
+  if (!app_.firmwareQueue().activeMac(active)) {
+    return;
+  }
+  wifi_sta_list_t stations;
+  if (esp_wifi_ap_get_sta_list(&stations) != ESP_OK) {
+    return;
+  }
+  for (int i = 0; i < stations.num; ++i) {
+    MacAddress sta{};
+    std::memcpy(sta.bytes, stations.sta[i].mac, sizeof(sta.bytes));
+    if (!(sta == active)) {
+      continue;
+    }
+    char station[20];
+    formatMac(sta, station, sizeof(station));
+    app_.firmwareQueue().noteStationJoined(active, station, millis());
+    break;
+  }
 }
 
 void StatusSite::loadLogConfig() {
@@ -714,6 +806,11 @@ void StatusSite::syncOtaAccessPoint() {
     WiFi.mode(WIFI_AP);
 #endif
     ota_ap_up_ = WiFi.softAP("Funkmelder-OTA", "funkmelder", channel);
+    if (ota_ap_up_) {
+      app_.firmwareQueue().noteOtaApOpen(millis());
+      log_.add(millis(), LogSource::Gateway, nullptr, LogCategory::Firmware, LogLevel::Info,
+               "Zugangspunkt Funkmelder-OTA offen");
+    }
     return;
   }
   WiFi.softAPdisconnect(true);

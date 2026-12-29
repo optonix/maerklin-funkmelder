@@ -21,6 +21,7 @@ struct NodeRecord {
   char name[24]{};
   char note[32]{};
   char fw_version[12]{};
+  bool link_broadcast = false;  // runtime hint from ESP-NOW source MAC (not persisted)
   uint32_t learned_ms = 0;
   uint16_t last_sequence = 0;
   bool have_sequence = false;
