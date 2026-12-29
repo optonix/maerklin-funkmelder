@@ -5,7 +5,7 @@
 namespace funkmelder {
 
 // Detects five intentional power cycles (ON 1–4 s each). OFF duration is not
-// measurable after power loss; any reboot counts as OFF. See docs/notfall-gateway.md.
+// measurable after power loss; any reboot counts as OFF. See docs/handbuch.md, Kapitel 5.
 class PowerCycleDetector {
 public:
   static constexpr uint32_t kMinOnMs = 1000;
