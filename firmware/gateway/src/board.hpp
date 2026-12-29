@@ -2,6 +2,7 @@
 
 #include "funkmelder/air_rx_queue.hpp"
 #include "funkmelder/config.hpp"
+#include "funkmelder/mac.hpp"
 #include "funkmelder/ports.hpp"
 #include "funkmelder/protocol.hpp"
 
@@ -126,16 +127,11 @@ public:
       return false;
     }
     if (lock_channel_) {
-      esp_wifi_set_promiscuous(true);
       esp_wifi_set_channel(channel_, WIFI_SECOND_CHAN_NONE);
     }
-    // Arduino-ESP32 2.x ESP-NOW recv callbacks carry no RSSI. Promiscuous MGMT
-    // frames include rx_ctrl.rssi for the same ESP-NOW action packets.
-    wifi_promiscuous_filter_t filter{};
-    filter.filter_mask = WIFI_PROMIS_FILTER_MASK_MGMT;
-    esp_wifi_set_promiscuous_filter(&filter);
-    esp_wifi_set_promiscuous_rx_cb(&GatewayRadio::onPromiscuous);
-    esp_wifi_set_promiscuous(true);
+    // Promiscuous mode must stay off: with it enabled the MAC layer does not
+    // ACK ESP-NOW unicasts addressed to this STA, so nodes see send failures.
+    esp_wifi_set_promiscuous(false);
     esp_wifi_set_ps(WIFI_PS_NONE);
     WiFi.setSleep(false);
     esp_now_register_recv_cb(&GatewayRadio::onReceive);
@@ -196,43 +192,14 @@ public:
   uint8_t channel() const { return channel_; }
 
 private:
-  static void onPromiscuous(void* buf, wifi_promiscuous_pkt_type_t type) {
-    if (instance_ == nullptr || buf == nullptr || type == WIFI_PKT_MISC) {
-      return;
-    }
-    const auto* packet = static_cast<const wifi_promiscuous_pkt_t*>(buf);
-    if (packet->rx_ctrl.sig_len < 16) {
-      return;
-    }
-    // 802.11 header: addr2 (transmitter) starts at byte 10.
-    const uint8_t* source = packet->payload + 10;
-    portENTER_CRITICAL(&instance_->mux_);
-    std::memcpy(instance_->rssi_mac_[instance_->rssi_slot_], source, 6);
-    instance_->rssi_dbm_[instance_->rssi_slot_] = packet->rx_ctrl.rssi;
-    instance_->rssi_slot_ = static_cast<uint8_t>((instance_->rssi_slot_ + 1) % kRssiSlots);
-    portEXIT_CRITICAL(&instance_->mux_);
-  }
-
-  int8_t lookupRssi(const uint8_t* mac) const {
-    if (mac == nullptr) {
-      return 0;
-    }
-    for (uint8_t i = 0; i < kRssiSlots; ++i) {
-      if (std::memcmp(rssi_mac_[i], mac, 6) == 0) {
-        return rssi_dbm_[i];
-      }
-    }
-    return rssi_dbm_[static_cast<uint8_t>((rssi_slot_ + kRssiSlots - 1) % kRssiSlots)];
-  }
-
   static void onReceive(const uint8_t* mac, const uint8_t* data, int len) {
     if (instance_ == nullptr || mac == nullptr || data == nullptr || len <= 0 ||
         static_cast<std::size_t>(len) > kAirCapacity) {
       return;
     }
+    constexpr int8_t rx_rssi = 0;
     portENTER_CRITICAL(&instance_->mux_);
-    const int8_t seen = instance_->lookupRssi(mac);
-    instance_->rx_.push(mac, data, static_cast<std::size_t>(len), seen);
+    instance_->rx_.push(mac, data, static_cast<std::size_t>(len), rx_rssi);
     portEXIT_CRITICAL(&instance_->mux_);
   }
 
@@ -250,7 +217,6 @@ private:
     portEXIT_CRITICAL(&instance_->mux_);
   }
 
-  static constexpr uint8_t kRssiSlots = 8;
   static constexpr uint8_t kTxStatusSlots = 8;
   static GatewayRadio* instance_;
   portMUX_TYPE mux_ = portMUX_INITIALIZER_UNLOCKED;
@@ -261,12 +227,12 @@ private:
   uint8_t tx_head_ = 0;
   uint8_t tx_tail_ = 0;
   SendStatus tx_queue_[kTxStatusSlots]{};
-  uint8_t rssi_mac_[kRssiSlots][6]{};
-  int8_t rssi_dbm_[kRssiSlots]{};
-  uint8_t rssi_slot_ = 0;
 };
 
 // Brings up LAN8720 on the WT32-ETH01. Returns false when the link stays down.
 bool startEthernet(uint8_t& espnow_channel, const GatewayConfig& config);
+
+// One-line radio identity for diagnosing ESP-NOW MAC / mode issues at boot.
+void logRadioBootState(const MacAddress& beacon_mac, uint8_t channel);
 
 }  // namespace funkmelder
