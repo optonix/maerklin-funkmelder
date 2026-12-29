@@ -41,6 +41,7 @@ struct NodeUpdateSlot {
   char station_ip[16]{};
   int64_t download_bytes = -1;
   int64_t download_total = -1;
+  bool ota_ap_open = false;
 };
 
 // Sequential node firmware jobs. One radio/HTTP transfer at a time so a fleet

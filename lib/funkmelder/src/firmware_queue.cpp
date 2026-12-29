@@ -135,6 +135,7 @@ bool FirmwareQueue::enqueue(const MacAddress& mac, uint32_t now_ms) {
   slot->download_bytes = -1;
   slot->download_total = -1;
   slot->station_ip[0] = '\0';
+  slot->ota_ap_open = false;
   setPhase(*slot, NodeOtaPhase::Queued, now_ms);
   startNext(now_ms);
   return true;
@@ -217,7 +218,8 @@ bool FirmwareQueue::poll(uint32_t now_ms, const NodeRegistry& registry) {
           active_ = false;
           active_mac_ = MacAddress{};
         }
-      } else if ((slot->ota_phase == NodeOtaPhase::ApOpen ||
+      } else if (slot->command_attempts > 0 &&
+                 (slot->ota_phase == NodeOtaPhase::ApOpen ||
                   slot->ota_phase == NodeOtaPhase::AwaitingNode) &&
                  phase_elapsed >= kContactTimeoutMs + 30000u) {
         slot->state = NodeUpdateState::Error;
@@ -333,8 +335,8 @@ void FirmwareQueue::noteOtaApOpen(uint32_t now_ms) {
   if (slot == nullptr || slot->state != NodeUpdateState::Updating) {
     return;
   }
-  if (slot->ota_phase == NodeOtaPhase::AwaitingNode || slot->ota_phase == NodeOtaPhase::WaitContact ||
-      slot->ota_phase == NodeOtaPhase::ApOpen) {
+  slot->ota_ap_open = true;
+  if (slot->ota_phase == NodeOtaPhase::AwaitingNode || slot->ota_phase == NodeOtaPhase::ApOpen) {
     setPhase(*slot, NodeOtaPhase::ApOpen, now_ms);
   }
 }
