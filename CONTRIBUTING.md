@@ -1,6 +1,8 @@
 # Mitwirken
 
 Code, Bezeichner und Kommentare sind Englisch. README und `docs/` sind Deutsch.
+Die Anleitung für den Betrieb ist [docs/handbuch.md](docs/handbuch.md). Die
+festen Betriebsregeln stehen in [docs/invarianten.md](docs/invarianten.md).
 
 ## Bauen und testen
 

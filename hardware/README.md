@@ -9,9 +9,11 @@ eindeutig als MIT oder vergleichbar ausgezeichnet.
 - Schaltplan (PDF): <https://mobatron.4lima.de/wp-content/uploads/2024/10/RMEM2xM_SCH.pdf>
 - Stueckliste und Gerber liegen auf derselben Seite.
 
-Die Pinbelegung in `docs/hardware.md` wurde gegen die Eagle-Netzliste
-`RMEM2xM.sch` (Stand der hochgeladenen Datei, Blatt vom 14.10.2024) geprueft,
-nicht nur gegen die Projektbeschreibung.
+Die Pinbelegung im [Handbuch](../docs/handbuch.md#21-hardware) wurde gegen die
+Eagle-Netzliste `RMEM2xM.sch` (Stand der hochgeladenen Datei, Blatt vom
+14.10.2024) geprueft, nicht nur gegen die Projektbeschreibung.
 
-Das Gateway ist kein Mobatron-Board. Zielplatine ist ein **WT32-ETH01**
-(ESP32 + LAN8720). Siehe `docs/hardware.md` und `docs/flashen.md`.
+Das Gateway ist kein Mobatron-Board. Standard ist ein ESP32-DevKitC
+(`gateway_esp32dev`). Das **WT32-ETH01** (ESP32 + LAN8720) bleibt die
+Umgebung `gateway`. Flashen und Erstinbetriebnahme:
+[Handbuch, Kapitel 2](../docs/handbuch.md#2-hardware-software-und-erstinbetriebnahme).

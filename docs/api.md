@@ -1,8 +1,9 @@
 # HTTP-Schnittstelle des Gateways
 
-Die Oberfläche und diese Schnittstelle laufen auf Port 80. Live-Daten kommen
-zusätzlich als WebSocket auf Port 81 (derselbe JSON-Körper wie `GET /api/snapshot`).
-Lesen ist im eigenen WLAN offen. Schreiben verlangt das Admin-Kennwort.
+Die Bedienung steht im [Handbuch](handbuch.md#3-bedienung). Die Oberfläche und
+diese Schnittstelle laufen auf Port 80. Live-Daten kommen zusätzlich als
+WebSocket auf Port 81 (derselbe JSON-Körper wie `GET /api/snapshot`). Lesen ist
+im eigenen Netz offen. Schreiben verlangt das Admin-Kennwort.
 
 `POST /api/login` mit `password` liefert `{"token":"..."}`. Jeder weitere
 Schreibaufruf schickt den Token im Kopf `X-Token`. Ohne Kennwort (erste
@@ -50,6 +51,9 @@ Version 1 ohne `secret` bleibt gültig. Die Datei ist vertraulich.
 
 `tools/node_admin.py` übergibt `--password` und holt den Token selbst.
 
-Ein Knoten schickt mit jeder Meldung einen kurzen Info-Rahmen (Typ 8, dieselbe
-Länge wie bisher). Darin stehen bis zu 10 Zeichen der Firmware. Ältere
-Gateways ignorieren den Typ.
+Ein Melder schickt einen kurzen Info-Rahmen (Typ 8, dieselbe Länge wie die
+übrigen Rahmen), wenn die Firmware noch nicht gemeldet ist, der Kanal
+gespeichert wird, oder das Gateway im Ack das Bit **Info wanted** setzt.
+Melder ab v0.3.1 tun das höchstens alle 30 s. Darin stehen bis zu 10 Zeichen
+der Firmware. Ältere Gateways ignorieren den Typ. Ein Info-Rahmen mit
+Sequenz 0 kündigt einen Neustart an und zählt nicht als Lücke.

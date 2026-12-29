@@ -1,5 +1,7 @@
 # Invarianten
 
+Die Bedienung dazu steht im [Handbuch, Kapitel 5](handbuch.md#5-notfall-und-wiederherstellung).
+
 Zwei Regeln gelten für den gesamten Betrieb:
 
 - **I1:** Ein Melder darf nie ausgebaut oder per Kabel geflasht werden müssen,
