@@ -32,6 +32,8 @@ bool KeyRolloverSession::start(const char* current_secret, const char* new_secre
   }
   active_ = true;
   finished_ = false;
+  aborting_ = false;
+  complete_requested_ = false;
   std::snprintf(previous_secret_, sizeof(previous_secret_), "%s", current_secret);
   std::snprintf(pending_secret_, sizeof(pending_secret_), "%s", new_secret);
   slot_count_ = 0;
@@ -51,6 +53,8 @@ bool KeyRolloverSession::start(const char* current_secret, const char* new_secre
 void KeyRolloverSession::cancel() {
   active_ = false;
   finished_ = false;
+  aborting_ = false;
+  complete_requested_ = false;
   slot_count_ = 0;
   pending_secret_[0] = '\0';
   previous_secret_[0] = '\0';
@@ -80,6 +84,10 @@ void KeyRolloverSession::noteNodeFlags(const MacAddress& mac, uint8_t flags, uin
   }
   KeyRolloverNodeSlot* slot = findSlot(mac);
   if (slot == nullptr) {
+    return;
+  }
+  if (aborting_ && (flags & kNodeFlagKeySwitched) == 0) {
+    slot->state = KeyRolloverNodeState::Idle;
     return;
   }
   if ((flags & kNodeFlagKeySwitched) != 0) {
@@ -112,7 +120,10 @@ bool KeyRolloverSession::pollSend(const MacAddress& mac, uint32_t now_ms, uint8_
     return false;
   }
   KeyRolloverNodeSlot* slot = findSlot(mac);
-  if (slot == nullptr || slot->state == KeyRolloverNodeState::Switched) {
+  if (slot == nullptr) {
+    return false;
+  }
+  if (slot->state == KeyRolloverNodeState::Switched && !aborting_) {
     return false;
   }
   if (slot->last_send_ms != 0 &&
@@ -122,8 +133,15 @@ bool KeyRolloverSession::pollSend(const MacAddress& mac, uint32_t now_ms, uint8_
   if (slot->retries >= kMaxRetries) {
     return false;
   }
-  if (slot->state == KeyRolloverNodeState::PendingAck ||
-      slot->state == KeyRolloverNodeState::ConfirmSent) {
+  if (aborting_) {
+    if (slot->state == KeyRolloverNodeState::Switched ||
+        slot->state == KeyRolloverNodeState::ConfirmSent) {
+      command_out = kCommandRevertKey;
+    } else {
+      return false;
+    }
+  } else if (slot->state == KeyRolloverNodeState::PendingAck ||
+             slot->state == KeyRolloverNodeState::ConfirmSent) {
     command_out = kCommandConfirmKey;
     slot->state = KeyRolloverNodeState::ConfirmSent;
   } else {
@@ -160,9 +178,44 @@ const KeyRolloverNodeSlot* KeyRolloverSession::slotAt(std::size_t index) const {
 }
 
 void KeyRolloverSession::markFinishedIfComplete(const NodeRegistry& registry) {
-  if (active_ && allSwitched(registry)) {
+  (void)registry;
+  if (active_ && complete_requested_) {
     finished_ = true;
   }
+}
+
+bool KeyRolloverSession::requestComplete() {
+  if (!active_ || aborting_) {
+    return false;
+  }
+  complete_requested_ = true;
+  finished_ = true;
+  return true;
+}
+
+bool KeyRolloverSession::requestAbort() {
+  if (!active_) {
+    return false;
+  }
+  aborting_ = true;
+  complete_requested_ = false;
+  finished_ = false;
+  for (std::size_t i = 0; i < slot_count_; ++i) {
+    slots_[i].retries = 0;
+    slots_[i].last_send_ms = 0;
+  }
+  return true;
+}
+
+std::size_t KeyRolloverSession::missingCount(const NodeRegistry& registry) const {
+  std::size_t n = 0;
+  for (std::size_t i = 0; i < slot_count_; ++i) {
+    if (slots_[i].state != KeyRolloverNodeState::Switched &&
+        registry.find(slots_[i].mac) != nullptr) {
+      ++n;
+    }
+  }
+  return n;
 }
 
 bool KeyRolloverSession::takeFinished(char* new_secret_out, std::size_t cap) {

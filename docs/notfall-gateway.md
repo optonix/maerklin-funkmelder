@@ -60,16 +60,17 @@ Gateway noch sendet. Dann erscheint `Notfallmodus ausgelöst, altes Gateway akti
    reicht oft ein Neustart der Melder: die Kennung bleibt gleich, die
    Gateway-MAC darf wechseln.
 5. Findet ein Melder das neue Gateway nicht: fünfmal Stopp/Go wie oben.
-   Im Lernfenster (10 Minuten nach Gateway-Start) nimmt das Gateway
-   Adopt-Anfragen ohne weitere Bestätigung an und setzt Name und Adresse
-   anhand der MAC aus der Sicherung.
+   Dann auf dem neuen Gateway **Notfall-Übernahme starten** (Lernen oder
+   Einstellungen, 10 Minuten). Nur in diesem Fenster nimmt das Gateway
+   Adopt-Anfragen an und setzt Name und Adresse anhand der MAC aus der
+   Sicherung. Das normale Lernfenster nach dem Start bindet nur fabrikneue
+   Melder und übernimmt keine bereits gebundenen Knoten.
 
 ## Ohne Sicherung
 
 1. Neues Gateway flashen. Beim ersten Start erzeugt es einen eigenen Schlüssel.
 2. Altes Gateway abschalten, sonst bleibt der Notfallmodus wirkungslos.
-3. Lernmodus am neuen Gateway einschalten (startet ohnehin 10 Minuten nach
-   dem Boot).
+3. **Notfall-Übernahme starten** auf dem neuen Gateway.
 4. Fünfmal Stopp/Go, danach die Anlage anlassen.
 5. Die Melder übernehmen den neuen Schlüssel. Namen und R-BUS-Adressen sind
    weg und müssen neu vergeben werden.
@@ -82,26 +83,33 @@ neuen Schlüssel noch nicht. Voraussetzungen für einen Missbrauch:
 
 - physischer Zugang zur Gleisspannung (fünf Zyklen),
 - das alte Gateway sendet seit mindestens 30 s nicht mehr,
-- ein anderes Gateway hat ein offenes Lernfenster.
+- ein anderes Gateway hat **Notfall-Übernahme** ausdrücklich gestartet.
 
 Im Fahrbetrieb mit laufendem alten Gateway ändert der Notfallmodus nichts.
 
 ## Flash-Verschleiß
 
-Der Zähler liegt in der Datei `/pcnt` auf LittleFS, nicht in der Knotenkonfiguration.
+Der Zähler liegt in einem eigenen EEPROM-/Flash-Sektor mit Magic und CRC,
+nicht in LittleFS und nicht in `node.cfg`. Er wird in `setup()` vor dem
+Dateisystem gelesen.
 
-- Schreibvorgang, sobald ein Start mindestens 1 s und höchstens 4 s gedauert hat.
-- Weiterer Schreibvorgang, wenn der Melder länger als 4 s läuft (Zähler auf 0).
-- Ein normaler Netz-Ein schreibt also typisch zweimal eine sehr kleine Datei.
-- LittleFS verteilt Schreibvorgänge. Bei einem Einschalten pro Tag bleibt der
-  Verschleiß weit unter der üblichen Flash-Lebensdauer. Dauernde Brownouts
-  unter 1 s schreiben nicht.
+- Höchstens zwei Schreibvorgänge je Start: einmal wenn der Zähler steigt
+  (Ein 1–4 s), einmal wenn er nach mehr als 4 s wieder auf 0 geht.
+- Unveränderte Werte werden nicht erneut geschrieben.
+- Brownouts unter 1 s schreiben nicht.
+- Der Notfallmodus selbst liegt nur im RAM, endet nach 10 Minuten oder beim
+  nächsten Neustart und kann jederzeit erneut ausgelöst werden.
 
 ## Schlüsselwechsel im laufenden Betrieb
 
 Unter Einstellungen: **Eigenen Schlüssel erzeugen und an alle Melder verteilen**.
 Das geht erst, wenn jeder zugeordnete Melder v0.3.0 meldet. Der Wechsel ist
-zweiphasig (vormerken, bestätigen). Das Gateway sendet weiter die alte
-Installationskennung, bis jeder Melder umgestellt ist. Ausgefallene Melder
-bekommen den Wechsel beim nächsten Kontakt. Der alte Schlüssel bleibt für
-Nachzügler gespeichert.
+zweiphasig (vormerken, bestätigen). Das Gateway sendet weiter die alte Installationskennung, bis Sie
+**Wechsel abschließen** wählen. Fehlende Melder holen Sie danach per
+Notfallmodus zurück. **Wechsel abbrechen** behält den alten Schlüssel;
+bereits umgestellte Melder bekommen einen Rücksetzbefehl. Solange der Abbruch
+läuft, sendet das Gateway beide Installationskennungen, damit Melder mit altem
+oder neuem Schlüssel erreichbar bleiben. Fehlt ein bereits umgestellter Melder,
+bleibt der Abbruch offen, bis er den alten Schlüssel wieder meldet. Ein
+vorgemerkter Schlüssel ohne Bestätigung verfällt nach 10 Minuten; der alte
+Schlüssel bleibt gültig.

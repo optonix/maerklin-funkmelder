@@ -42,13 +42,18 @@ void test_queue_runs_one_node_at_a_time_and_times_out() {
                           static_cast<uint8_t>(queue.stateOf(second)));
 
   queue.noteNodeVersion(first, "v0.1.3", 2000);
+  TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(funkmelder::NodeOtaPhase::Canary),
+                          static_cast<uint8_t>(queue.otaPhaseOf(first)));
+  queue.noteNodeContact(first, 2000 + funkmelder::FirmwareQueue::kCanaryMs);
+  TEST_ASSERT_TRUE(queue.poll(2000 + funkmelder::FirmwareQueue::kCanaryMs, registry));
   TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(funkmelder::NodeUpdateState::Done),
                           static_cast<uint8_t>(queue.stateOf(first)));
-  TEST_ASSERT_TRUE(queue.poll(2000, registry));
   TEST_ASSERT_TRUE(queue.activeMac(active));
   TEST_ASSERT_TRUE(active == second);
 
-  TEST_ASSERT_FALSE(queue.poll(2000 + funkmelder::FirmwareQueue::kUpdateTimeoutMs, registry));
+  TEST_ASSERT_FALSE(queue.poll(2000 + funkmelder::FirmwareQueue::kCanaryMs +
+                                   funkmelder::FirmwareQueue::kUpdateTimeoutMs,
+                               registry));
   TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(funkmelder::NodeUpdateState::Error),
                           static_cast<uint8_t>(queue.stateOf(second)));
   TEST_ASSERT_FALSE(queue.busy());

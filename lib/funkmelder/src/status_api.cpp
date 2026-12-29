@@ -680,6 +680,12 @@ std::size_t writeFirmwareJson(const NodeRegistry& registry, const FirmwareQueue&
       return 0;
     }
   }
+  if (!appendRaw(out, cap, used, ",\"fleet_stop\":") ||
+      !appendRaw(out, cap, used, "\"") ||
+      !appendEscaped(out, cap, used, queue.fleetStopReason()) ||
+      !appendRaw(out, cap, used, "\"")) {
+    return 0;
+  }
   if (!appendRaw(out, cap, used, "}")) {
     return 0;
   }

@@ -19,6 +19,12 @@ SNAPSHOT = {
     "z21_port": 21105,
     "z21_clients": 1,
     "password_set": True,
+    "secret_is_default": False,
+    "secret_set": True,
+    "rollover_ready": True,
+    "rollover_active": True,
+    "adopt": True,
+    "adopt_remaining_ms": 482000,
     "nodes": [
         {"mac": "AA:BB:CC:DD:EE:01", "name": "Ostausfahrt", "note": "Gleis 1, Bahnhof",
          "fw": "dev", "base": 1, "channels": 1, "mask": 1, "rssi": -61, "gaps": 0,
@@ -55,6 +61,7 @@ FIRMWARE = {
     "target_version": "v0.1.3",
     "image_ready": True,
     "busy": False,
+    "fleet_stop": "",
     "nodes": [
         {"mac": "AA:BB:CC:DD:EE:01", "name": "Ostausfahrt", "fw": "dev", "status": "update-available"},
         {"mac": "AA:BB:CC:DD:EE:02", "name": "Schatten 3", "fw": "v0.1.3", "status": "up-to-date"},
@@ -66,6 +73,21 @@ FIRMWARE = {
 
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
+        if self.path.startswith("/api/key"):
+            body = json.dumps({
+                "secret_is_default": False,
+                "rollover_ready": True,
+                "rollover_active": True,
+                "nodes": [
+                    {"mac": "AA:BB:CC:DD:EE:01", "name": "Ostausfahrt", "state": "switched", "retries": 1},
+                    {"mac": "AA:BB:CC:DD:EE:02", "name": "Schatten 3", "state": "offline", "retries": 4},
+                ],
+            }).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if self.path.startswith("/api/firmware"):
             body = json.dumps(FIRMWARE).encode()
             self.send_response(200)

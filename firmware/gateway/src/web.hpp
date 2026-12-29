@@ -31,6 +31,9 @@ private:
   void handleConfig();
   void handleChannels();
   void handleLearn();
+  void handleAdoptWindow();
+  void handleKeyComplete();
+  void handleKeyAbort();
   void handleLogin();
   void handlePassword();
   void handleMeta();

@@ -13,9 +13,13 @@ constexpr uint8_t kCommandSetKeyPending = 4;
 constexpr uint8_t kCommandConfirmKey = 5;
 
 constexpr uint8_t kBeaconFlagLearnOpen = 0x01;
+constexpr uint8_t kBeaconFlagAdoptOpen = 0x02;
 constexpr uint8_t kNodeFlagAdopt = 0x01;
 constexpr uint8_t kNodeFlagKeyPending = 0x02;
 constexpr uint8_t kNodeFlagKeySwitched = 0x04;
+constexpr uint8_t kCommandRevertKey = 6;
+constexpr uint32_t kKeyPendingTimeoutMs = 600000;
+constexpr uint32_t kAdoptWindowMs = 600000;
 
 struct KeyCommand {
   MacAddress target{};

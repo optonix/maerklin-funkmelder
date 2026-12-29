@@ -17,6 +17,7 @@
 #include <Preferences.h>
 #include <Update.h>
 #include <WiFi.h>
+#include <MD5Builder.h>
 #include <esp_system.h>
 #include <esp_wifi.h>
 
@@ -122,6 +123,15 @@ void StatusSite::begin() {
   });
   server_.on("/api/learn", HTTP_POST, [this]() {
     if (guard()) handleLearn();
+  });
+  server_.on("/api/adopt-window", HTTP_POST, [this]() {
+    if (guard()) handleAdoptWindow();
+  });
+  server_.on("/api/key/complete", HTTP_POST, [this]() {
+    if (guard()) handleKeyComplete();
+  });
+  server_.on("/api/key/abort", HTTP_POST, [this]() {
+    if (guard()) handleKeyAbort();
   });
   server_.on("/api/meta", HTTP_POST, [this]() {
     if (guard()) handleMeta();
@@ -257,14 +267,17 @@ std::size_t StatusSite::fillSnapshot(char* out, std::size_t cap) {
   if (written < 2 || out[written - 1] != '}') {
     return written;
   }
-  char extra[160];
+  char extra[220];
   const int m = std::snprintf(
       extra, sizeof(extra),
-      ",\"secret_is_default\":%s,\"secret_set\":%s,\"rollover_ready\":%s,\"rollover_active\":%s}",
+      ",\"secret_is_default\":%s,\"secret_set\":%s,\"rollover_ready\":%s,\"rollover_active\":%s,"
+      "\"adopt\":%s,\"adopt_remaining_ms\":%lu}",
       app_.secretIsDefault() ? "true" : "false",
       app_.config().secret[0] != '\0' ? "true" : "false",
       app_.keyRolloverReady() ? "true" : "false",
-      app_.keyRollover().active() ? "true" : "false");
+      app_.keyRollover().active() ? "true" : "false",
+      app_.adoptWindowEnabled(millis()) ? "true" : "false",
+      static_cast<unsigned long>(app_.adoptRemainingMs(millis())));
   if (m < 0 || written - 1 + static_cast<std::size_t>(m) >= cap) {
     return written;
   }
@@ -353,6 +366,31 @@ void StatusSite::handleChannels() {
 
 void StatusSite::handleLearn() {
   app_.forceLearn(server_.arg("on") != "0");
+  server_.send(200, "text/plain; charset=utf-8", "ok");
+}
+
+void StatusSite::handleAdoptWindow() {
+  if (server_.arg("on") == "0") {
+    app_.stopAdoptWindow();
+  } else {
+    app_.startAdoptWindow(millis());
+  }
+  server_.send(200, "text/plain; charset=utf-8", "ok");
+}
+
+void StatusSite::handleKeyComplete() {
+  if (!app_.completeKeyRollover()) {
+    server_.send(409, "text/plain; charset=utf-8", "kein Wechsel aktiv");
+    return;
+  }
+  server_.send(200, "text/plain; charset=utf-8", "ok");
+}
+
+void StatusSite::handleKeyAbort() {
+  if (!app_.abortKeyRollover()) {
+    server_.send(409, "text/plain; charset=utf-8", "kein Wechsel aktiv");
+    return;
+  }
   server_.send(200, "text/plain; charset=utf-8", "ok");
 }
 
@@ -498,9 +536,11 @@ void StatusSite::handleKeyStatus() {
     }
     char mac[18];
     formatMac(slot->mac, mac, sizeof(mac));
+    const NodeRecord* rec = app_.registry().find(slot->mac);
+    const char* name = rec != nullptr && rec->name[0] != '\0' ? rec->name : mac;
     const int n = std::snprintf(body + used, 4096 - used,
-                                "%s{\"mac\":\"%s\",\"state\":\"%s\",\"retries\":%u}",
-                                i == 0 ? "" : ",", mac, keyRolloverStateName(slot->state),
+                                "%s{\"mac\":\"%s\",\"name\":\"%s\",\"state\":\"%s\",\"retries\":%u}",
+                                i == 0 ? "" : ",", mac, name, keyRolloverStateName(slot->state),
                                 slot->retries);
     if (n < 0 || used + n >= 4096) {
       break;
@@ -838,6 +878,17 @@ void StatusSite::handleNodeImageDownload() {
   const char* target = app_.firmwareQueue().targetVersion();
   if (target != nullptr && target[0] != '\0') {
     server_.sendHeader("x-ESP8266-Version", target);
+  }
+  {
+    File md5_file = LittleFS.open("/node.bin", "r");
+    if (md5_file) {
+      MD5Builder md5;
+      md5.begin();
+      md5.addStream(md5_file, md5_file.size());
+      md5.calculate();
+      server_.sendHeader("x-MD5", md5.toString());
+      md5_file.close();
+    }
   }
   log_.add(millis(), LogSource::Gateway, nullptr, LogCategory::Firmware, LogLevel::Info,
            "Knoten-Download gestartet (Beacons pausieren bis Ende)");

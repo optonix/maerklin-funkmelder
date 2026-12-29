@@ -27,6 +27,7 @@ enum class NodeOtaPhase : uint8_t {
   DownloadDone = 7,
   Success = 8,
   Failed = 9,
+  Canary = 10,
 };
 
 struct NodeUpdateSlot {
@@ -52,6 +53,8 @@ public:
   static constexpr uint32_t kUpdateTimeoutMs = 180000;
   static constexpr uint32_t kDownloadTimeoutMs = 120000;
   static constexpr uint16_t kMaxCommandDeliveries = 3;
+  static constexpr uint32_t kCanaryMs = 120000;
+  static constexpr uint32_t kCanaryStaleMs = 45000;
 
   void setTargetVersion(const char* version);
   const char* targetVersion() const { return target_version_; }
@@ -60,6 +63,9 @@ public:
 
   bool enqueue(const MacAddress& mac, uint32_t now_ms);
   std::size_t enqueueOutdated(const NodeRegistry& registry, uint32_t now_ms);
+  void setFleetCanary(bool enabled) { fleet_canary_ = enabled; }
+  bool fleetCanary() const { return fleet_canary_; }
+  const char* fleetStopReason() const { return fleet_stop_reason_; }
   void clearFinished();
   bool cancel(const MacAddress& mac);
   bool retry(const MacAddress& mac, uint32_t now_ms);
@@ -100,6 +106,12 @@ private:
   bool image_ready_ = false;
   bool active_ = false;
   MacAddress active_mac_{};
+  bool fleet_canary_ = false;
+  bool canary_done_ = false;
+  char fleet_stop_reason_[64]{};
+  uint32_t canary_started_ms_ = 0;
+  uint32_t canary_contact_ms_ = 0;
+  void stopFleet(const char* reason);
 };
 
 const char* nodeUpdateStateName(NodeUpdateState state);

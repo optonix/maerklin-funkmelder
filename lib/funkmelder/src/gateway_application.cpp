@@ -40,6 +40,7 @@ GatewayApplication::GatewayApplication(GatewayConfig config, IClock& clock, IRad
   beacons_.setChannel(config_.espnow_channel == 0 ? kDefaultWifiChannel : config_.espnow_channel,
                       0);
   learn_.start(0);
+  adopt_.force(false);
 }
 
 void GatewayApplication::loadRegistry() {
@@ -207,12 +208,7 @@ void GatewayApplication::poll() {
         rememberCandidate(frame.node_id, rssi, beacons_.channel(), clock_.millis());
       }
       if (known || learn_.enabled(clock_.millis())) {
-        DecodedFrame beacon;
-        fillBeacon(beacon, frame.sequence);
-        uint8_t bytes[kFrameSize];
-        if (encodeFrame(beacon, bytes)) {
-          radio_.send(frame.node_id, bytes, kFrameSize);
-        }
+        sendBeaconTo(frame.node_id, frame.sequence);
       }
       firmware_.noteNodeContact(frame.node_id, clock_.millis());
       replyToNode(frame.node_id, frame.sequence, clock_.millis());
@@ -262,14 +258,10 @@ void GatewayApplication::poll() {
   pollLivePresence(clock_.millis());
 
   if (beacons_.due(clock_.millis())) {
-    DecodedFrame beacon;
-    fillBeacon(beacon, ++config_sequence_);
-    uint8_t bytes[kFrameSize];
     MacAddress broadcast{};
     std::memset(broadcast.bytes, 0xFF, 6);
-    if (encodeFrame(beacon, bytes) && radio_.send(broadcast, bytes, kFrameSize)) {
+    if (sendBeaconTo(broadcast, ++config_sequence_)) {
       beacons_.noteSent(clock_.millis());
-      logFrame(beacon, 0, true, true);
     }
   }
 
@@ -415,6 +407,23 @@ void GatewayApplication::finishRolloverIfReady() {
   if (!rollover_.active()) {
     return;
   }
+  if (rollover_.aborting()) {
+    bool pending_revert = false;
+    for (std::size_t i = 0; i < rollover_.slotCount(); ++i) {
+      const KeyRolloverNodeSlot* slot = rollover_.slotAt(i);
+      if (slot != nullptr && slot->state == KeyRolloverNodeState::Switched) {
+        pending_revert = true;
+      }
+    }
+    if (!pending_revert) {
+      config_.pending_secret[0] = '\0';
+      rollover_.cancel();
+      persistGatewayConfig();
+      logText(LogSource::Gateway, nullptr, LogCategory::System, LogLevel::Info,
+              "Schluesselwechsel abgebrochen");
+    }
+    return;
+  }
   rollover_.markFinishedIfComplete(registry_);
   char next[32];
   if (!rollover_.takeFinished(next, sizeof(next))) {
@@ -429,8 +438,29 @@ void GatewayApplication::finishRolloverIfReady() {
           "Schluesselwechsel abgeschlossen");
 }
 
+bool GatewayApplication::completeKeyRollover() {
+  if (!rollover_.requestComplete()) {
+    return false;
+  }
+  finishRolloverIfReady();
+  return true;
+}
+
+bool GatewayApplication::abortKeyRollover() {
+  return rollover_.requestAbort();
+}
+
+void GatewayApplication::startAdoptWindow(uint32_t now_ms) {
+  adopt_.clearForce();
+  adopt_.start(now_ms, kAdoptWindowMs);
+}
+
+void GatewayApplication::stopAdoptWindow() {
+  adopt_.force(false);
+}
+
 void GatewayApplication::handleAdoptRequest(const DecodedFrame& frame, uint32_t now_ms) {
-  if (!learn_.enabled(now_ms) || frame.node_id.isZero()) {
+  if (!adopt_.enabled(now_ms) || frame.node_id.isZero()) {
     return;
   }
   if (registry_.find(frame.node_id) == nullptr) {
@@ -461,8 +491,42 @@ void GatewayApplication::fillBeacon(DecodedFrame& beacon, uint16_t sequence) con
   beacon.sequence = sequence;
   beacon.uptime_ms = installationId(beaconSecret());
   if (learn_.enabled(clock_.millis())) {
-    beacon.flags = kBeaconFlagLearnOpen;
+    beacon.flags = static_cast<uint8_t>(beacon.flags | kBeaconFlagLearnOpen);
   }
+  if (adopt_.enabled(clock_.millis())) {
+    beacon.flags = static_cast<uint8_t>(beacon.flags | kBeaconFlagAdoptOpen);
+  }
+}
+
+uint32_t GatewayApplication::alternateBeaconId() const {
+  if (rollover_.aborting() && rollover_.pendingSecret()[0] != '\0') {
+    return installationId(rollover_.pendingSecret());
+  }
+  if (!rollover_.active() && config_.previous_secret[0] != '\0' &&
+      std::strcmp(config_.previous_secret, config_.secret) != 0) {
+    return installationId(config_.previous_secret);
+  }
+  return 0;
+}
+
+bool GatewayApplication::sendBeaconTo(const MacAddress& dest, uint16_t sequence) {
+  DecodedFrame beacon;
+  fillBeacon(beacon, sequence);
+  uint8_t bytes[kFrameSize];
+  bool sent = false;
+  if (encodeFrame(beacon, bytes) && radio_.send(dest, bytes, kFrameSize)) {
+    sent = true;
+    logFrame(beacon, 0, true, true);
+  }
+  const uint32_t alt = alternateBeaconId();
+  if (alt != 0 && alt != beacon.uptime_ms) {
+    beacon.uptime_ms = alt;
+    if (encodeFrame(beacon, bytes) && radio_.send(dest, bytes, kFrameSize)) {
+      sent = true;
+      logFrame(beacon, 0, true, true);
+    }
+  }
+  return sent;
 }
 
 bool GatewayApplication::enqueueOrder(const MacAddress& node, uint8_t command, uint8_t argument,
@@ -514,6 +578,9 @@ bool GatewayApplication::sendOrderWithSecret(const RadioOrder& order, uint16_t s
 const char* GatewayApplication::signingSecretFor(const MacAddress& node) const {
   if (rollover_.active()) {
     const KeyRolloverNodeState st = rollover_.stateOf(node);
+    if (rollover_.aborting() && st == KeyRolloverNodeState::Switched) {
+      return rollover_.pendingSecret();
+    }
     if (st != KeyRolloverNodeState::Switched) {
       return rollover_.previousSecret();
     }

@@ -51,6 +51,11 @@ public:
 
   void markFinishedIfComplete(const NodeRegistry& registry);
   bool takeFinished(char* new_secret_out, std::size_t cap);
+  bool requestComplete();
+  bool requestAbort();
+  bool aborting() const { return aborting_; }
+  bool completeRequested() const { return complete_requested_; }
+  std::size_t missingCount(const NodeRegistry& registry) const;
 
 private:
   KeyRolloverNodeSlot* findSlot(const MacAddress& mac);
@@ -62,6 +67,8 @@ private:
   KeyRolloverNodeSlot slots_[kMaxNodes]{};
   std::size_t slot_count_ = 0;
   bool finished_ = false;
+  bool aborting_ = false;
+  bool complete_requested_ = false;
 };
 
 const char* keyRolloverStateName(KeyRolloverNodeState state);

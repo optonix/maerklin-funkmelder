@@ -37,13 +37,16 @@ public:
   void beginPowerCycle(uint8_t stored_count);
   bool takePowerCyclePersist(uint8_t& count_out);
   void tickPowerCycle(uint32_t uptime_ms);
+  void enterAdoptMode(uint32_t now_ms);
   bool adoptModeActive() const { return adopt_mode_; }
+  void cancelAdoptMode();
 
 private:
   void handleAir(const uint8_t* data, std::size_t length, uint32_t now_ms);
   bool decodeKeyCommandAny(const uint8_t* data, std::size_t length, KeyCommand& out);
   bool acceptBeaconFrame(const DecodedFrame& frame, uint32_t now_ms);
   void applyKeySwitch(uint32_t now_ms);
+  void revertKeySwitch();
   void maybeAdoptFromBeacon(const DecodedFrame& frame, uint32_t now_ms);
   void sendAdoptRequest(uint32_t now_ms);
   uint8_t nodeAirFlags() const;
@@ -82,6 +85,7 @@ private:
   bool key_pending_flag_ = false;
   bool key_switched_flag_ = false;
   uint32_t key_grace_until_ms_ = 0;
+  uint32_t key_pending_until_ms_ = 0;
   bool handleSendFailure(uint32_t now_ms);
   void firmwareLabel(char* out, std::size_t cap) const;
 };

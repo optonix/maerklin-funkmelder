@@ -1,6 +1,8 @@
 #include <unity.h>
 
+#include "funkmelder/boot_counter.hpp"
 #include "funkmelder/config.hpp"
+#include "funkmelder/firmware_queue.hpp"
 #include "funkmelder/firmware_version.hpp"
 #include "funkmelder/gateway_application.hpp"
 #include "funkmelder/key_frame.hpp"
@@ -47,6 +49,20 @@ public:
     sent_.assign(data, data + length);
     history_.push_back(sent_);
     dests_.push_back(dest);
+    funkmelder::DecodedFrame frame;
+    if (funkmelder::decodeFrame(data, length, frame) &&
+        (frame.type == funkmelder::PacketType::Occupancy ||
+         frame.type == funkmelder::PacketType::Heartbeat)) {
+      funkmelder::DecodedFrame ack;
+      ack.type = funkmelder::PacketType::Ack;
+      ack.node_id = frame.node_id;
+      ack.sequence = frame.sequence;
+      ack.wifi_channel = frame.wifi_channel == 0 ? 1 : frame.wifi_channel;
+      uint8_t raw[funkmelder::kFrameSize];
+      if (funkmelder::encodeFrame(ack, raw)) {
+        push(raw, sizeof(raw));
+      }
+    }
     return true;
   }
   bool receive(uint8_t* buffer, std::size_t capacity, std::size_t* out_length,
@@ -101,6 +117,26 @@ class FakePower : public funkmelder::IPowerManager {
 public:
   void lightSleep(uint32_t, int, bool) override {}
 };
+
+void pumpNode(funkmelder::NodeApplication& node, FakeClock& clock, int steps) {
+  for (int i = 0; i < steps; ++i) {
+    node.poll();
+    clock.now_ += 20;
+  }
+}
+
+void lockNodeToGateway(funkmelder::NodeApplication& node, FakeClock& clock, FakeRadio& radio,
+                       const funkmelder::NodeConfig& cfg) {
+  funkmelder::DecodedFrame beacon;
+  beacon.type = funkmelder::PacketType::Beacon;
+  beacon.node_id = cfg.gateway;
+  beacon.wifi_channel = cfg.wifi_channel == 0 ? 1 : cfg.wifi_channel;
+  beacon.uptime_ms = cfg.installation_id;
+  uint8_t raw[funkmelder::kFrameSize];
+  TEST_ASSERT_TRUE(funkmelder::encodeFrame(beacon, raw));
+  radio.push(raw, sizeof(raw));
+  pumpNode(node, clock, 40);
+}
 
 uint8_t simulateBoots(const uint32_t* on_ms, std::size_t n) {
   funkmelder::PowerCycleDetector det;
@@ -322,7 +358,7 @@ void test_adopt_only_when_old_gateway_absent() {
   beacon.node_id = macWith(9);
   beacon.wifi_channel = 1;
   beacon.uptime_ms = cfg.installation_id;
-  beacon.flags = funkmelder::kBeaconFlagLearnOpen;
+  beacon.flags = funkmelder::kBeaconFlagAdoptOpen;
   uint8_t raw[funkmelder::kFrameSize];
   TEST_ASSERT_TRUE(funkmelder::encodeFrame(beacon, raw));
 
@@ -398,7 +434,7 @@ void test_gateway_adopt_uses_imported_mapping() {
   std::snprintf(cfg.secret, sizeof(cfg.secret), "OwnKeyOwnKeyOwn1");
   funkmelder::GatewayApplication app(cfg, clock, radio, udp, nullptr);
   app.setIdentity(macWith(9));
-  app.startLearnWindow(clock.now_);
+  app.startAdoptWindow(clock.now_);
   const char* backup =
       "{\"version\":2,\"secret\":\"OwnKeyOwnKeyOwn1\",\"nodes\":[{\"mac\":\"02:00:00:00:00:01\","
       "\"name\":\"Ost\",\"note\":\"Gleis 3\",\"base\":12,\"channels\":1}]}";
@@ -453,6 +489,244 @@ void test_gateway_beacon_keeps_old_id_during_rollover() {
   TEST_ASSERT_TRUE(saw_old);
 }
 
+void test_boot_counter_crc_and_image_header() {
+  uint8_t raw[funkmelder::kBootCounterBytes];
+  TEST_ASSERT_TRUE(funkmelder::encodeBootCounter(4, raw));
+  uint8_t count = 0;
+  TEST_ASSERT_TRUE(funkmelder::decodeBootCounter(raw, sizeof(raw), count));
+  TEST_ASSERT_EQUAL_UINT8(4, count);
+  raw[2] ^= 0x01;
+  TEST_ASSERT_FALSE(funkmelder::decodeBootCounter(raw, sizeof(raw), count));
+  uint8_t img[8] = {0xE9, 1, 2, 3, 4, 5, 6, 7};
+  TEST_ASSERT_TRUE(funkmelder::nodeImageHeaderOk(img, sizeof(img), 400000));
+  img[0] = 0x00;
+  TEST_ASSERT_FALSE(funkmelder::nodeImageHeaderOk(img, sizeof(img), 400000));
+  img[0] = 0xE9;
+  TEST_ASSERT_FALSE(funkmelder::nodeImageHeaderOk(img, sizeof(img), 100));
+}
+
+void test_learn_window_does_not_adopt() {
+  FakeClock clock;
+  FakeRadio radio;
+  FakeUdp udp;
+  funkmelder::GatewayConfig cfg = funkmelder::defaultGatewayConfig();
+  std::snprintf(cfg.secret, sizeof(cfg.secret), "OwnKeyOwnKeyOwn1");
+  funkmelder::GatewayApplication app(cfg, clock, radio, udp, nullptr);
+  app.setIdentity(macWith(9));
+  app.startLearnWindow(clock.now_);
+  funkmelder::DecodedFrame req;
+  req.type = funkmelder::PacketType::AdoptRequest;
+  req.node_id = macWith(1);
+  uint8_t raw[funkmelder::kFrameSize];
+  TEST_ASSERT_TRUE(funkmelder::encodeFrame(req, raw));
+  radio.push(raw, sizeof(raw));
+  app.poll();
+  TEST_ASSERT_NULL(app.registry().find(macWith(1)));
+  for (const auto& packet : radio.history_) {
+    funkmelder::KeyOffer offer;
+    TEST_ASSERT_FALSE(funkmelder::decodeKeyOffer(packet.data(), packet.size(), offer));
+  }
+}
+
+void test_pending_timeout_keeps_old_key() {
+  FakeClock clock;
+  FakeRadio radio;
+  FakeInputs inputs;
+  FakeVcc vcc;
+  FakePower power;
+  funkmelder::NodeConfig cfg = funkmelder::defaultNodeConfig();
+  cfg.gateway = macWith(9);
+  cfg.wifi_channel = 1;
+  cfg.heartbeat_ms = 200;
+  cfg.sample_period_ms = 25;
+  cfg.rx_window_ms = 80;
+  std::snprintf(cfg.secret, sizeof(cfg.secret), "old-secret");
+  cfg.installation_id = funkmelder::installationId(cfg.secret);
+  funkmelder::NodeApplication node(cfg, macWith(1), nullptr, clock, inputs, vcc, radio, power);
+  lockNodeToGateway(node, clock, radio, cfg);
+  funkmelder::KeyCommand cmd;
+  cmd.target = macWith(1);
+  cmd.command = funkmelder::kCommandSetKeyPending;
+  cmd.sequence = 1;
+  cmd.nonce = 3;
+  std::snprintf(cmd.new_secret, sizeof(cmd.new_secret), "new-secret-0001");
+  uint8_t raw[funkmelder::kKeyFrameSize];
+  TEST_ASSERT_TRUE(funkmelder::encodeKeyCommand(cmd, "old-secret", raw));
+  radio.push(raw, sizeof(raw));
+  pumpNode(node, clock, 40);
+  funkmelder::NodeConfig stored;
+  TEST_ASSERT_TRUE(node.takePersist(stored));
+  TEST_ASSERT_EQUAL_STRING("old-secret", stored.secret);
+  TEST_ASSERT_EQUAL_STRING("new-secret-0001", stored.pending_secret);
+  clock.now_ = clock.now_ + funkmelder::kKeyPendingTimeoutMs + 10;
+  node.tickPowerCycle(clock.now_);
+  TEST_ASSERT_TRUE(node.takePersist(stored));
+  TEST_ASSERT_EQUAL_STRING("old-secret", stored.secret);
+  TEST_ASSERT_EQUAL_STRING("", stored.pending_secret);
+}
+
+void test_rollover_complete_and_abort() {
+  funkmelder::NodeRegistry registry;
+  TEST_ASSERT_TRUE(registry.assign(macWith(1), 1, 1, "Ost"));
+  std::snprintf(registry.findMutable(macWith(1))->fw_version, 12, "v0.3.0");
+  funkmelder::KeyRolloverSession session;
+  TEST_ASSERT_TRUE(session.start("old-key", "new-key-new-key", registry));
+  session.markFinishedIfComplete(registry);
+  char next[32];
+  TEST_ASSERT_FALSE(session.takeFinished(next, sizeof(next)));
+  TEST_ASSERT_EQUAL_UINT(1, session.missingCount(registry));
+  TEST_ASSERT_TRUE(session.requestAbort());
+  TEST_ASSERT_TRUE(session.aborting());
+  session.cancel();
+  TEST_ASSERT_FALSE(session.active());
+  TEST_ASSERT_TRUE(session.start("old-key", "new-key-new-key", registry));
+  TEST_ASSERT_TRUE(session.requestComplete());
+  TEST_ASSERT_TRUE(session.takeFinished(next, sizeof(next)));
+  TEST_ASSERT_EQUAL_STRING("new-key-new-key", next);
+}
+
+void test_adopt_window_opens_and_boot_learn_has_no_adopt_flag() {
+  FakeClock clock;
+  FakeRadio radio;
+  FakeUdp udp;
+  funkmelder::GatewayConfig cfg = funkmelder::defaultGatewayConfig();
+  std::snprintf(cfg.secret, sizeof(cfg.secret), "OwnKeyOwnKeyOwn1");
+  funkmelder::GatewayApplication app(cfg, clock, radio, udp, nullptr);
+  app.setIdentity(macWith(9));
+  TEST_ASSERT_FALSE(app.adoptWindowEnabled(clock.now_));
+  clock.now_ = 5000;
+  app.poll();
+  bool saw_learn = false;
+  bool saw_adopt_flag = false;
+  for (const auto& packet : radio.history_) {
+    funkmelder::DecodedFrame frame;
+    if (funkmelder::decodeFrame(packet.data(), packet.size(), frame) &&
+        frame.type == funkmelder::PacketType::Beacon) {
+      if ((frame.flags & funkmelder::kBeaconFlagLearnOpen) != 0) {
+        saw_learn = true;
+      }
+      if ((frame.flags & funkmelder::kBeaconFlagAdoptOpen) != 0) {
+        saw_adopt_flag = true;
+      }
+    }
+  }
+  TEST_ASSERT_TRUE(saw_learn);
+  TEST_ASSERT_FALSE(saw_adopt_flag);
+
+  radio.history_.clear();
+  app.startAdoptWindow(clock.now_);
+  TEST_ASSERT_TRUE(app.adoptWindowEnabled(clock.now_));
+  TEST_ASSERT_TRUE(app.adoptRemainingMs(clock.now_) > 0);
+  funkmelder::DecodedFrame req;
+  req.type = funkmelder::PacketType::AdoptRequest;
+  req.node_id = macWith(1);
+  uint8_t raw[funkmelder::kFrameSize];
+  TEST_ASSERT_TRUE(funkmelder::encodeFrame(req, raw));
+  radio.push(raw, sizeof(raw));
+  app.poll();
+  bool offered = false;
+  for (const auto& packet : radio.history_) {
+    funkmelder::KeyOffer offer;
+    if (funkmelder::decodeKeyOffer(packet.data(), packet.size(), offer)) {
+      offered = true;
+    }
+  }
+  TEST_ASSERT_TRUE(offered);
+  app.stopAdoptWindow();
+  TEST_ASSERT_FALSE(app.adoptWindowEnabled(clock.now_));
+}
+
+void test_abort_reverts_switched_node() {
+  funkmelder::NodeRegistry registry;
+  TEST_ASSERT_TRUE(registry.assign(macWith(1), 1, 1, "Ost"));
+  std::snprintf(registry.findMutable(macWith(1))->fw_version, 12, "v0.3.0");
+  funkmelder::KeyRolloverSession session;
+  TEST_ASSERT_TRUE(session.start("old-key", "new-key-new-key", registry));
+  session.noteNodeFlags(macWith(1), funkmelder::kNodeFlagKeySwitched, 1);
+  TEST_ASSERT_TRUE(session.requestAbort());
+  uint8_t cmd = 0;
+  TEST_ASSERT_TRUE(session.pollSend(macWith(1), 10, cmd));
+  TEST_ASSERT_EQUAL_UINT8(funkmelder::kCommandRevertKey, cmd);
+
+  FakeClock clock;
+  FakeRadio radio;
+  FakeInputs inputs;
+  FakeVcc vcc;
+  FakePower power;
+  funkmelder::NodeConfig cfg = funkmelder::defaultNodeConfig();
+  cfg.gateway = macWith(9);
+  cfg.wifi_channel = 1;
+  cfg.heartbeat_ms = 200;
+  cfg.sample_period_ms = 25;
+  cfg.rx_window_ms = 80;
+  std::snprintf(cfg.secret, sizeof(cfg.secret), "new-key-new-key");
+  std::snprintf(cfg.previous_secret, sizeof(cfg.previous_secret), "old-key");
+  cfg.installation_id = funkmelder::installationId(cfg.secret);
+  cfg.previous_installation_id = funkmelder::installationId(cfg.previous_secret);
+  funkmelder::NodeApplication node(cfg, macWith(1), nullptr, clock, inputs, vcc, radio, power);
+  lockNodeToGateway(node, clock, radio, cfg);
+  funkmelder::KeyCommand revert;
+  revert.target = macWith(1);
+  revert.command = funkmelder::kCommandRevertKey;
+  revert.sequence = 2;
+  revert.nonce = 4;
+  uint8_t raw[funkmelder::kKeyFrameSize];
+  TEST_ASSERT_TRUE(funkmelder::encodeKeyCommand(revert, "new-key-new-key", raw));
+  radio.push(raw, sizeof(raw));
+  pumpNode(node, clock, 40);
+  funkmelder::NodeConfig stored;
+  TEST_ASSERT_TRUE(node.takePersist(stored));
+  TEST_ASSERT_EQUAL_STRING("old-key", stored.secret);
+}
+
+void test_fleet_second_node_skips_canary_wait() {
+  funkmelder::NodeRegistry registry;
+  TEST_ASSERT_TRUE(registry.assign(macWith(1), 1, 1, "A"));
+  TEST_ASSERT_TRUE(registry.assign(macWith(2), 2, 1, "B"));
+  std::snprintf(registry.findMutable(macWith(1))->fw_version, 12, "v0.2.10");
+  std::snprintf(registry.findMutable(macWith(2))->fw_version, 12, "v0.2.10");
+  funkmelder::FirmwareQueue queue;
+  queue.setImageReady(true);
+  queue.setTargetVersion("v0.3.0");
+  TEST_ASSERT_EQUAL_UINT(2, queue.enqueueOutdated(registry, 1000));
+  queue.poll(1000, registry);
+  funkmelder::MacAddress first{};
+  TEST_ASSERT_TRUE(queue.activeMac(first));
+  queue.noteNodeVersion(first, "v0.3.0", 2000);
+  TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(funkmelder::NodeOtaPhase::Canary),
+                          static_cast<uint8_t>(queue.otaPhaseOf(first)));
+  queue.noteNodeContact(first, 2000 + funkmelder::FirmwareQueue::kCanaryMs);
+  TEST_ASSERT_TRUE(queue.poll(2000 + funkmelder::FirmwareQueue::kCanaryMs, registry));
+  funkmelder::MacAddress second{};
+  TEST_ASSERT_TRUE(queue.activeMac(second));
+  TEST_ASSERT_TRUE(second != first);
+  queue.noteNodeVersion(second, "v0.3.0", 2000 + funkmelder::FirmwareQueue::kCanaryMs + 10);
+  TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(funkmelder::NodeUpdateState::Done),
+                          static_cast<uint8_t>(queue.stateOf(second)));
+}
+
+void test_fleet_canary_stops_on_failure() {
+  funkmelder::NodeRegistry registry;
+  TEST_ASSERT_TRUE(registry.assign(macWith(1), 1, 1, "A"));
+  TEST_ASSERT_TRUE(registry.assign(macWith(2), 2, 1, "B"));
+  std::snprintf(registry.findMutable(macWith(1))->fw_version, 12, "v0.2.10");
+  std::snprintf(registry.findMutable(macWith(2))->fw_version, 12, "v0.2.10");
+  funkmelder::FirmwareQueue queue;
+  queue.setImageReady(true);
+  queue.setTargetVersion("v0.3.0");
+  TEST_ASSERT_EQUAL_UINT(2, queue.enqueueOutdated(registry, 1000));
+  TEST_ASSERT_TRUE(queue.fleetCanary());
+  queue.poll(1000, registry);
+  funkmelder::MacAddress active{};
+  TEST_ASSERT_TRUE(queue.activeMac(active));
+  queue.noteFailure(active, "Download abgebrochen");
+  TEST_ASSERT_FALSE(queue.fleetCanary());
+  TEST_ASSERT_TRUE(queue.fleetStopReason()[0] != '\0');
+  const funkmelder::MacAddress other = active.bytes[5] == 1 ? macWith(2) : macWith(1);
+  TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(funkmelder::NodeUpdateState::Error),
+                          static_cast<uint8_t>(queue.stateOf(other)));
+}
+
 int runTests() {
   UNITY_BEGIN();
   RUN_TEST(test_secret_generation_and_legacy_default);
@@ -468,6 +742,14 @@ int runTests() {
   RUN_TEST(test_mixed_version_frames_and_ota_command);
   RUN_TEST(test_gateway_adopt_uses_imported_mapping);
   RUN_TEST(test_gateway_beacon_keeps_old_id_during_rollover);
+  RUN_TEST(test_boot_counter_crc_and_image_header);
+  RUN_TEST(test_learn_window_does_not_adopt);
+  RUN_TEST(test_pending_timeout_keeps_old_key);
+  RUN_TEST(test_rollover_complete_and_abort);
+  RUN_TEST(test_adopt_window_opens_and_boot_learn_has_no_adopt_flag);
+  RUN_TEST(test_abort_reverts_switched_node);
+  RUN_TEST(test_fleet_second_node_skips_canary_wait);
+  RUN_TEST(test_fleet_canary_stops_on_failure);
   return UNITY_END();
 }
 

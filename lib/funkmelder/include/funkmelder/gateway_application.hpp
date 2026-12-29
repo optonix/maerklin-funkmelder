@@ -39,6 +39,12 @@ public:
   void forceLearn(bool enabled) { learn_.force(enabled); }
   bool learnEnabled(uint32_t now_ms) const { return learn_.enabled(now_ms); }
   uint32_t learnRemainingMs(uint32_t now_ms) const { return learn_.remainingMs(now_ms); }
+  void startAdoptWindow(uint32_t now_ms);
+  void stopAdoptWindow();
+  bool adoptWindowEnabled(uint32_t now_ms) const { return adopt_.enabled(now_ms); }
+  uint32_t adoptRemainingMs(uint32_t now_ms) const { return adopt_.remainingMs(now_ms); }
+  bool completeKeyRollover();
+  bool abortKeyRollover();
   uint8_t radioChannel() const { return beacons_.channel(); }
   struct Candidate {
     MacAddress mac{};
@@ -106,6 +112,7 @@ private:
   MacAddress self_{};
   BeaconScheduler beacons_{};
   LearnGate learn_{};
+  LearnGate adopt_{};
   struct RadioOrder {
     bool used = false;
     MacAddress mac{};
@@ -132,6 +139,8 @@ private:
   bool sendOrderWithSecret(const RadioOrder& order, uint16_t sequence, uint32_t nonce,
                            const char* secret);
   void fillBeacon(DecodedFrame& beacon, uint16_t sequence) const;
+  bool sendBeaconTo(const MacAddress& dest, uint16_t sequence);
+  uint32_t alternateBeaconId() const;
   const char* beaconSecret() const;
   const char* signingSecretFor(const MacAddress& node) const;
   bool sendKeyCommand(const MacAddress& node, uint8_t command, uint16_t sequence, uint32_t nonce);

@@ -16,13 +16,18 @@ und am Rechner ist es dieselbe Seite.
 - Lernen: Countdown der ersten zehn Minuten, Schalter, und Melder, die sich
   gemeldet haben, aber noch keine Adresse haben. „Übernehmen“ gibt die nächste
   freie Adresse. Frisch übernommene Knoten bleiben zehn Minuten markiert.
+  **Notfall-Übernahme starten** öffnet 10 Minuten, in denen bereits gebundene
+  Melder im Notfallmodus dieses Gateway annehmen dürfen.
 - Adressen: alle 160 R-BUS-Nummern. Eine Farbe je Knoten, ein Rand wenn der
   Eingang gerade belegt ist. Dieselbe Nummer gehört in iTrain oder Rocrail.
 - Firmware: installierte Gateway-Version, neueste GitHub-Release, Gateway-Update
   per Download oder lokaler `-ota.bin`. Knoten-Abbild einmal auf das Gateway
   legen, dann einen Melder oder alle veralteten nacheinander aktualisieren.
+  Die Flotte nimmt zuerst einen Melder, wartet 2 Minuten auf gesunde Heartbeats
+  und stoppt bei jedem Fehler mit einer Meldung.
 - Einstellungen: WLAN, maskierter Schlüssel mit Anzeigen und Kopieren,
-  Schlüsselwechsel an alle Melder, Admin-Kennwort, Z21-IP und Clients,
+  Schlüsselwechsel an alle Melder mit **Wechsel abschließen** und
+  **Wechsel abbrechen**, Notfall-Übernahme, Admin-Kennwort, Z21-IP und Clients,
   JSON-Sicherung (vertraulich, enthält den Schlüssel), Neustart.
   Steht noch der Standardschlüssel, erscheint ein Banner.
 

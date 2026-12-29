@@ -19,6 +19,9 @@ Danach braucht auch das Ändern des Kennworts einen gültigen Token.
 | `GET /api/secret` | Installationsschlüssel, nur mit Token |
 | `GET /api/key` | Standardschlüssel, Bereitschaft und Stand des Wechsels je Melder |
 | `POST /api/key/rollover` | Eigenen Schlüssel erzeugen und verteilen; optional `secret` |
+| `POST /api/key/complete` | Wechsel abschließen; fehlende Melder später per Notfallmodus |
+| `POST /api/key/abort` | Wechsel abbrechen; bereits umgestellte Melder bekommen den Rücksetzbefehl |
+| `POST /api/adopt-window` | `on=1` startet Notfall-Übernahme für 10 Minuten, `on=0` stoppt |
 | `POST /api/nodes` | `mac`, `base`, `channels`, `name` oder `forget=1` |
 | `POST /api/meta` | `mac`, `name`, `note` (Ort/Gleis) |
 | `POST /api/check` | `mac`, `base`, `channels` → `{"ok":true}` oder Konflikt |

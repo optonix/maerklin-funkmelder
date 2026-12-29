@@ -43,6 +43,7 @@ NodeApplication::NodeApplication(NodeConfig config, MacAddress self,
   info_pending_ = true;
   if (config_.pending_secret[0] != '\0') {
     key_pending_flag_ = true;
+    key_pending_until_ms_ = kKeyPendingTimeoutMs;
   }
   if (config_.previous_secret[0] != '\0') {
     key_switched_flag_ = true;
@@ -73,15 +74,18 @@ bool NodeApplication::takePowerCyclePersist(uint8_t& count_out) {
 void NodeApplication::tickPowerCycle(uint32_t uptime_ms) {
   power_cycle_.tick(uptime_ms);
   if (power_cycle_.adoptTriggered()) {
-    adopt_mode_ = true;
-    adopt_started_ms_ = uptime_ms == 0 ? 1 : uptime_ms;
-    adopt_until_ms_ = uptime_ms + 600000u;
-    adopt_old_gw_logged_ = false;
     power_cycle_.clearAdoptTrigger();
-    NODE_AIR_LOG("Notfallmodus ausgeloest");
+    enterAdoptMode(uptime_ms);
   }
-  if (adopt_mode_ && uptime_ms >= adopt_until_ms_) {
+  if (adopt_mode_ && adopt_until_ms_ != 0 && uptime_ms >= adopt_until_ms_) {
     adopt_mode_ = false;
+  }
+  if (key_pending_until_ms_ != 0 && uptime_ms >= key_pending_until_ms_ &&
+      config_.pending_secret[0] != '\0') {
+    config_.pending_secret[0] = '\0';
+    key_pending_flag_ = false;
+    key_pending_until_ms_ = 0;
+    identity_dirty_ = true;
   }
   if (key_grace_until_ms_ != 0 && uptime_ms >= key_grace_until_ms_) {
     config_.previous_secret[0] = '\0';
@@ -132,6 +136,37 @@ bool NodeApplication::decodeKeyCommandAny(const uint8_t* data, std::size_t lengt
     return true;
   }
   return false;
+}
+
+void NodeApplication::enterAdoptMode(uint32_t now_ms) {
+  adopt_mode_ = true;
+  adopt_started_ms_ = now_ms == 0 ? 1 : now_ms;
+  adopt_until_ms_ = now_ms + kAdoptWindowMs;
+  adopt_old_gw_logged_ = false;
+  NODE_AIR_LOG("Notfallmodus ausgeloest");
+}
+
+void NodeApplication::cancelAdoptMode() {
+  adopt_mode_ = false;
+  adopt_until_ms_ = 0;
+}
+
+void NodeApplication::revertKeySwitch() {
+  if (config_.previous_secret[0] == '\0') {
+    return;
+  }
+  std::snprintf(config_.secret, sizeof(config_.secret), "%s", config_.previous_secret);
+  config_.installation_id = config_.previous_installation_id != 0
+                                ? config_.previous_installation_id
+                                : installationId(config_.secret);
+  config_.previous_secret[0] = '\0';
+  config_.previous_installation_id = 0;
+  config_.pending_secret[0] = '\0';
+  key_pending_flag_ = false;
+  key_switched_flag_ = false;
+  key_grace_until_ms_ = 0;
+  identity_dirty_ = true;
+  controller_.setConfig(config_);
 }
 
 void NodeApplication::applyKeySwitch(uint32_t now_ms) {
@@ -202,7 +237,7 @@ void NodeApplication::maybeAdoptFromBeacon(const DecodedFrame& frame, uint32_t n
     }
     return;
   }
-  if ((frame.flags & kBeaconFlagLearnOpen) == 0) {
+  if ((frame.flags & kBeaconFlagAdoptOpen) == 0) {
     return;
   }
   sendAdoptRequest(now_ms);
@@ -228,12 +263,18 @@ void NodeApplication::handleAir(const uint8_t* data, std::size_t length, uint32_
       std::snprintf(config_.pending_secret, sizeof(config_.pending_secret), "%s",
                     key_cmd.new_secret);
       key_pending_flag_ = true;
+      key_pending_until_ms_ = now_ms + kKeyPendingTimeoutMs;
       identity_dirty_ = true;
       channel_.noteAck(key_cmd.sequence, channel_.channel(), now_ms);
       return;
     }
     if (key_cmd.command == kCommandConfirmKey) {
       applyKeySwitch(now_ms);
+      channel_.noteAck(key_cmd.sequence, channel_.channel(), now_ms);
+      return;
+    }
+    if (key_cmd.command == kCommandRevertKey) {
+      revertKeySwitch();
       channel_.noteAck(key_cmd.sequence, channel_.channel(), now_ms);
       return;
     }
@@ -360,6 +401,7 @@ NodeStep NodeApplication::poll() {
   }
   const uint32_t now = clock_.millis();
   tickPowerCycle(now);
+  // Boot-counter ticks also run from firmware setup/loop so a failed FS cannot skip them.
 
   if (listening_) {
     uint8_t buffer[kAirCapacity];

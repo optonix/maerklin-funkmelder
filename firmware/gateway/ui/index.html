@@ -977,6 +977,11 @@ function mountLearnShell() {
     <p>Countdown: <strong id="learn-clock">aus</strong>. Neue Melder werden nur angezeigt, solange der Modus an ist. Nachbarn ohne Klick bleiben draußen.</p>
     <div class="row"><button class="primary" id="learn-on" type="button">Einschalten</button><button id="learn-off" type="button">Ausschalten</button></div>
   </article>
+  <article class="panel">
+    <h2>Notfall-Übernahme <span id="adopt-state">aus</span></h2>
+    <p>Nur nach ausdrücklichem Start. Melder im Notfallmodus übernehmen dieses Gateway, wenn ihr bisheriges Gateway fehlt. Countdown: <strong id="adopt-clock">aus</strong>.</p>
+    <div class="row"><button class="primary" id="adopt-on" type="button">Notfall-Übernahme starten</button><button id="adopt-off" type="button">Stopp</button></div>
+  </article>
   <h3>Neu gesehen</h3>
   <div class="cards" id="learn-candidates"></div>
   <p class="muted" id="learn-no-candidates" style="display:none">Keine wartenden Melder.</p>
@@ -997,6 +1002,10 @@ function syncLearnView() {
   if (st) st.textContent = snap.learn ? "an" : "aus";
   const cl = $("#learn-clock");
   if (cl) cl.textContent = clock;
+  const adoptLeft = snap.adopt_remaining_ms;
+  const adoptClock = adoptLeft ? Math.floor(adoptLeft / 60000) + " min " + Math.floor((adoptLeft % 60000) / 1000) + " s" : "aus";
+  if ($("#adopt-state")) $("#adopt-state").textContent = snap.adopt ? "an" : "aus";
+  if ($("#adopt-clock")) $("#adopt-clock").textContent = adoptClock;
   const candidates = snap.candidates || [];
   const list = $("#learn-candidates");
   const noC = $("#learn-no-candidates");
@@ -1030,6 +1039,14 @@ async function onLearnDelegatedClick(ev) {
   if (!btn || !$("#learn-root") || !$("#learn-root").contains(btn)) return;
   if (btn.id === "learn-on") {
     try { await withButtonFeedback(btn, async () => { await api("/api/learn", { on: "1" }); await refresh(); }); } catch (e) {}
+    return;
+  }
+  if (btn.id === "adopt-on") {
+    try { await withButtonFeedback(btn, async () => { await api("/api/adopt-window", { on: "1" }); await refresh(); }); } catch (e) {}
+    return;
+  }
+  if (btn.id === "adopt-off") {
+    try { await withButtonFeedback(btn, async () => { await api("/api/adopt-window", { on: "0" }); await refresh(); }); } catch (e) {}
     return;
   }
   if (btn.id === "learn-off") {
@@ -1184,6 +1201,7 @@ function mountFirmwareShell() {
     <h2>Knoten-Abbild</h2>
     <p class="muted">Das Gateway speichert die Knoten-Firmware und gibt sie nacheinander per WLAN-Zugangspunkt Funkmelder-OTA weiter. Passwort: funkmelder.</p>
     <p>Zielversion: <strong id="fw-target-version">–</strong> · Abbild <span id="fw-image-ready">–</span></p>
+    <p class="muted" id="fw-fleet-stop"></p>
     <div class="row">
       <button class="primary" id="node-gh" type="button">Knoten-Abbild von GitHub holen</button>
       <input id="node-file" type="file" accept=".bin">
@@ -1279,6 +1297,10 @@ function syncFirmwareView() {
   if (elTgt) elTgt.textContent = targetVer;
   const elImg = $("#fw-image-ready");
   if (elImg) elImg.textContent = firmwareInfo && firmwareInfo.image_ready ? "bereit" : "fehlt";
+  const elStop = $("#fw-fleet-stop");
+  if (elStop) elStop.textContent = firmwareInfo && firmwareInfo.fleet_stop
+    ? ("Flotten-Update gestoppt: " + firmwareInfo.fleet_stop)
+    : "Flotten-Update: zuerst ein Melder, danach 2 Minuten Heartbeats, dann die übrigen nacheinander.";
   syncFirmwareNodeCards(nodes, targetVer);
   applyNodeImageJobFromApi(firmwareInfo);
   if (firmwareOtaBusy()) syncFwOtaPanel();
@@ -1484,6 +1506,13 @@ function paintSettings() {
       <p class="muted">Derselbe Schlüssel steht in jedem Melder. Ein Wechsel läuft über Funk, ohne die eingebauten Platinen zu öffnen.</p>
       <button id="secret-btn" type="button">Eigenen Schlüssel erzeugen und an alle Melder verteilen</button>
       <div id="roll-status" class="muted"></div>
+      <button id="roll-complete" type="button">Wechsel abschließen</button>
+      <button id="roll-abort" type="button">Wechsel abbrechen</button>
+      <hr>
+      <h3>Notfall-Übernahme</h3>
+      <p class="muted">Startet 10 Minuten, in denen Melder im Notfallmodus dieses Gateway übernehmen dürfen. Das normale Lernen bindet nur fabrikneue Melder.</p>
+      <button class="primary" id="adopt-on-settings" type="button">Notfall-Übernahme starten</button>
+      <button id="adopt-off-settings" type="button">Stopp</button>
       <label>Neues Admin-Kennwort<input id="npw" type="password"></label>
       <button id="pw" type="button">Kennwort ändern</button></article>
     <article class="panel"><h2>Z21</h2>
@@ -1519,9 +1548,21 @@ function paintSettings() {
   $("#secret-btn").disabled = !rollReady || snap.rollover_active;
   if (!rollReady) $("#roll-status").textContent = "Schlüsselwechsel erst möglich, wenn alle Melder v0.3.0 oder neuer laufen. Bitte zuerst im Tab Firmware aktualisieren.";
   $("#secret-btn").onclick = async () => { try { await api("/api/key/rollover", {}); toast("Schlüsselwechsel gestartet"); await refresh(); } catch (e) { toast(e.message); } };
+  $("#roll-complete").onclick = async () => {
+    if (!confirm("Wechsel abschließen? Fehlende Melder später per Notfallmodus zurückholen.")) return;
+    try { await api("/api/key/complete", {}); toast("Wechsel abgeschlossen"); await refresh(); } catch (e) { toast(e.message); }
+  };
+  $("#roll-abort").onclick = async () => {
+    if (!confirm("Wechsel abbrechen und den alten Schlüssel behalten? Bereits umgestellte Melder werden zurückgeholt.")) return;
+    try { await api("/api/key/abort", {}); toast("Wechsel abgebrochen"); await refresh(); } catch (e) { toast(e.message); }
+  };
+  $("#adopt-on-settings").onclick = async () => { try { await api("/api/adopt-window", { on: "1" }); toast("Notfall-Übernahme läuft"); } catch (e) { toast(e.message); } };
+  $("#adopt-off-settings").onclick = async () => { try { await api("/api/adopt-window", { on: "0" }); toast("Notfall-Übernahme gestoppt"); } catch (e) { toast(e.message); } };
   api("/api/key").then(st => {
     if (!st.nodes || !st.nodes.length) return;
-    $("#roll-status").innerHTML = st.nodes.map(n => esc(n.mac) + ": " + esc(n.state) + " (" + n.retries + ")").join("<br>");
+    const missing = st.nodes.filter(n => n.state !== "switched").map(n => n.name || n.mac);
+    $("#roll-status").innerHTML = st.nodes.map(n => esc(n.name || n.mac) + ": " + esc(n.state) + " (" + n.retries + ")").join("<br>")
+      + (missing.length ? "<br>Noch nicht umgestellt: " + missing.map(esc).join(", ") : "");
   }).catch(() => {});
   $("#pw").onclick = async () => { try { const data = await api("/api/password", { password: $("#npw").value }); token = data.token || token; sessionStorage.setItem("fm-token", token); toast("Kennwort geändert"); } catch (e) { toast(e.message); } };
   $("#exp").onclick = async () => {
