@@ -105,6 +105,51 @@ void test_dev_reported_version_still_targets_update() {
   TEST_ASSERT_TRUE(queue.wantsUpdate(mac));
 }
 
+void test_ap_open_before_heartbeat_still_wants_update() {
+  funkmelder::NodeRegistry registry;
+  funkmelder::MacAddress mac = macWith(11);
+  TEST_ASSERT_TRUE(registry.assign(mac, 1, 1, "N"));
+  funkmelder::FirmwareQueue queue;
+  queue.setImageReady(true);
+  queue.setTargetVersion("v0.2.10");
+  TEST_ASSERT_TRUE(queue.enqueue(mac, 1));
+  queue.poll(1, registry);
+  queue.noteOtaApOpen(5);
+  const funkmelder::NodeUpdateSlot* slot = queue.find(mac);
+  TEST_ASSERT_NOT_NULL(slot);
+  TEST_ASSERT_TRUE(slot->ota_ap_open);
+  TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(funkmelder::NodeOtaPhase::WaitContact),
+                          static_cast<uint8_t>(queue.otaPhaseOf(mac)));
+  TEST_ASSERT_TRUE(queue.wantsUpdate(mac));
+  queue.noteCommandSent(mac, 20, true);
+  TEST_ASSERT_FALSE(queue.wantsUpdate(mac));
+}
+
+void test_retry_after_awaiting_timeout_sends_again_up_to_max() {
+  funkmelder::NodeRegistry registry;
+  funkmelder::MacAddress mac = macWith(12);
+  TEST_ASSERT_TRUE(registry.assign(mac, 1, 1, "N"));
+  funkmelder::FirmwareQueue queue;
+  queue.setImageReady(true);
+  queue.setTargetVersion("v0.2.10");
+  TEST_ASSERT_TRUE(queue.enqueue(mac, 1000));
+  queue.poll(1000, registry);
+  queue.noteOtaApOpen(1001);
+  uint32_t t = 1010;
+  for (unsigned i = 0; i < funkmelder::FirmwareQueue::kMaxCommandDeliveries; ++i) {
+    TEST_ASSERT_TRUE(queue.wantsUpdate(mac));
+    queue.noteCommandSent(mac, t, true);
+    TEST_ASSERT_EQUAL_UINT16(static_cast<uint16_t>(i + 1), queue.find(mac)->command_attempts);
+    t += funkmelder::FirmwareQueue::kContactTimeoutMs + 1;
+    queue.poll(t, registry);
+  }
+  TEST_ASSERT_FALSE(queue.wantsUpdate(mac));
+  t += funkmelder::FirmwareQueue::kContactTimeoutMs + 1;
+  queue.poll(t, registry);
+  TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(funkmelder::NodeUpdateState::Error),
+                          static_cast<uint8_t>(queue.stateOf(mac)));
+}
+
 void test_encode_info_carries_firmware_label() {
   funkmelder::MacAddress mac = macWith(4);
   uint8_t raw[funkmelder::kFrameSize];
@@ -146,6 +191,8 @@ int runTests() {
   RUN_TEST(test_update_command_sent_once_per_phase);
   RUN_TEST(test_enqueue_resets_stuck_updating_without_mid_flight);
   RUN_TEST(test_dev_reported_version_still_targets_update);
+  RUN_TEST(test_ap_open_before_heartbeat_still_wants_update);
+  RUN_TEST(test_retry_after_awaiting_timeout_sends_again_up_to_max);
   RUN_TEST(test_encode_info_carries_firmware_label);
   RUN_TEST(test_firmware_json_lists_update_status);
   return UNITY_END();

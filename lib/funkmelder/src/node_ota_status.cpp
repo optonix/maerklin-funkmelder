@@ -61,6 +61,13 @@ std::size_t formatNodeOtaUiLine(const NodeRegistry& registry, const NodeUpdateSl
       return static_cast<std::size_t>(std::snprintf(
           out, cap, "In Warteschlange · läuft seit %lus", static_cast<unsigned long>(elapsed)));
     case NodeOtaPhase::WaitContact:
+      if (slot.ota_ap_open) {
+        return static_cast<std::size_t>(std::snprintf(
+            out, cap,
+            "Zugangspunkt Funkmelder-OTA offen, warte auf Knotenkontakt für Update-Befehl "
+            "(letzter Kontakt vor %lus) · %lus",
+            static_cast<unsigned long>(last_seen), static_cast<unsigned long>(elapsed)));
+      }
       return static_cast<std::size_t>(std::snprintf(
           out, cap,
           "Befehl wartet auf nächsten Kontakt des Knotens (letzter Kontakt vor %lus, nächster "

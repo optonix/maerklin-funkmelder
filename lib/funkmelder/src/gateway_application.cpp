@@ -424,15 +424,36 @@ bool GatewayApplication::replyToNode(const MacAddress& node, uint16_t sequence, 
     update.command = kCommandUpdateFirmware;
     std::snprintf(update.firmware_target, sizeof(update.firmware_target), "%s",
                   firmware_.targetVersion());
+    const NodeUpdateSlot* before = firmware_.find(node);
+    const uint16_t attempt_index =
+        before == nullptr ? 1 : static_cast<uint16_t>(before->command_attempts + 1);
     const bool cmd_sent = sendOrder(update, sequence, now_ms);
     firmware_.noteCommandSent(node, now_ms, cmd_sent);
-    if (cmd_sent && log_ != nullptr) {
-      const NodeUpdateSlot* slot = firmware_.find(node);
-      if (slot != nullptr) {
-        char line[160];
-        formatNodeOtaUiLine(registry_, *slot, now_ms, line, sizeof(line));
-        logOtaPhase(log_, clock_, node, slot->ota_phase, line);
+    if (log_ != nullptr) {
+      const NodeRecord* rec = registry_.find(node);
+      char label[48];
+      if (rec != nullptr && rec->name[0] != '\0') {
+        std::snprintf(label, sizeof(label), "%s", rec->name);
+      } else {
+        formatMac(node, label, sizeof(label));
       }
+      char line[128];
+      if (cmd_sent) {
+        const NodeUpdateSlot* slot = firmware_.find(node);
+        const unsigned sent_attempt =
+            slot == nullptr ? static_cast<unsigned>(attempt_index)
+                            : static_cast<unsigned>(slot->command_attempts);
+        std::snprintf(line, sizeof(line), "Update-Befehl an %s gesendet (Versuch %u/%u)", label,
+                      sent_attempt,
+                      static_cast<unsigned>(FirmwareQueue::kMaxCommandDeliveries));
+      } else {
+        std::snprintf(line, sizeof(line), "Update-Befehl an %s fehlgeschlagen (Versuch %u/%u)",
+                      label, static_cast<unsigned>(attempt_index),
+                      static_cast<unsigned>(FirmwareQueue::kMaxCommandDeliveries));
+      }
+      const NodeOtaPhase phase =
+          firmware_.find(node) == nullptr ? NodeOtaPhase::WaitContact : firmware_.otaPhaseOf(node);
+      logOtaPhase(log_, clock_, node, phase, line);
     }
     if (cmd_sent) {
       sent = true;

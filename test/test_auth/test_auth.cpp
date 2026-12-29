@@ -3,6 +3,7 @@
 #include "funkmelder/protocol.hpp"
 #include "funkmelder/sha256.hpp"
 
+#include <cstdio>
 #include <cstring>
 
 void test_sha256_empty_and_hmac_vector() {
@@ -51,6 +52,22 @@ void test_command_roundtrip_and_rejects_tamper_or_empty_key() {
   TEST_ASSERT_TRUE(funkmelder::decodeAuthCommand(raw, sizeof(raw), "anlage", out));
 }
 
+void test_v027_compatible_update_frame_with_target_bytes() {
+  funkmelder::AuthCommand command;
+  command.target.bytes[5] = 0x51;
+  command.sequence = 2;
+  command.command = funkmelder::kCommandUpdateFirmware;
+  command.nonce = 1;
+  std::snprintf(command.firmware_target, sizeof(command.firmware_target), "v0.2.10");
+  uint8_t raw[funkmelder::kCommandFrameSize];
+  TEST_ASSERT_TRUE(funkmelder::encodeAuthCommand(command, "anlage", raw));
+  funkmelder::AuthCommand out;
+  TEST_ASSERT_TRUE(funkmelder::decodeAuthCommand(raw, sizeof(raw), "anlage", out));
+  TEST_ASSERT_EQUAL_UINT8(funkmelder::kCommandUpdateFirmware, out.command);
+  TEST_ASSERT_TRUE(funkmelder::decodeAuthCommandForNode(raw, sizeof(raw), "anlage", out));
+  TEST_ASSERT_EQUAL_UINT8(0x51, out.target.bytes[5]);
+}
+
 void test_beacon_and_ack_frames_roundtrip() {
   funkmelder::DecodedFrame beacon;
   beacon.type = funkmelder::PacketType::Beacon;
@@ -82,6 +99,7 @@ int runTests() {
   UNITY_BEGIN();
   RUN_TEST(test_sha256_empty_and_hmac_vector);
   RUN_TEST(test_command_roundtrip_and_rejects_tamper_or_empty_key);
+  RUN_TEST(test_v027_compatible_update_frame_with_target_bytes);
   RUN_TEST(test_beacon_and_ack_frames_roundtrip);
   return UNITY_END();
 }

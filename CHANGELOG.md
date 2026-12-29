@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.2.10 — 2026-12-29
+
+### Fixed
+
+- **Knoten-OTA:** `noteOtaApOpen()` setzte die Phase von `WaitContact` auf `ApOpen`, bevor der Update-Befehl gesendet wurde — `wantsUpdate()` blieb false und der Knoten bekam nie `kCommandUpdateFirmware`. Der AP-Status wird separat (`ota_ap_open`) gehalten; Phasenwechsel zu `ApOpen` nur nach erfolgreich zugestelltem Befehl (`AwaitingNode`).
+- **Kompakt-Log:** Zeilen `Update-Befehl an <Knoten> gesendet/fehlgeschlagen (Versuch x/3)` bei jedem Sendeversuch.
+
 ## v0.2.9 — 2026-12-29
 
 ### Fixed
