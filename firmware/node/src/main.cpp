@@ -45,6 +45,7 @@ void setup() {
     funkmelder::NodeConfig parsed;
     if (funkmelder::parseNodeConfig(text, parsed)) {
       config = parsed;
+      std::snprintf(config.firmware, sizeof(config.firmware), "%s", FW_VERSION);
     }
   }
   if (button) {

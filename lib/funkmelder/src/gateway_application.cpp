@@ -2,6 +2,8 @@
 
 #include "funkmelder/sha256.hpp"
 #include "funkmelder/config.hpp"
+#include "funkmelder/firmware_version.hpp"
+#include "funkmelder/node_ota_status.hpp"
 #include "funkmelder/protocol.hpp"
 #include "funkmelder/status_api.hpp"
 
@@ -12,6 +14,21 @@ namespace funkmelder {
 namespace {
 
 constexpr char kRegistryKey[] = "registry";
+
+bool isBroadcastMac(const MacAddress& mac) {
+  return mac.bytes[0] == 0xFF && mac.bytes[1] == 0xFF && mac.bytes[2] == 0xFF &&
+         mac.bytes[3] == 0xFF && mac.bytes[4] == 0xFF && mac.bytes[5] == 0xFF;
+}
+
+void logOtaPhase(EventLog* log, IClock& clock, const MacAddress& mac, NodeOtaPhase phase,
+                 const char* text) {
+  if (log == nullptr || text == nullptr) {
+    return;
+  }
+  log->tick(clock.millis());
+  log->add(clock.millis(), LogSource::Gateway, &mac, LogCategory::Firmware, LogLevel::Info, text);
+  (void)phase;
+}
 
 }  // namespace
 
@@ -142,15 +159,16 @@ void GatewayApplication::poll() {
     if (frame.type == PacketType::Info) {
       NodeRecord* known = registry_.findMutable(frame.node_id);
       if (known != nullptr && frame.info_text[0] != '\0') {
-        const bool broadcast_mode = std::strstr(frame.info_text, "+bc") != nullptr;
-        std::snprintf(known->fw_version, sizeof(known->fw_version), "%s", frame.info_text);
-        firmware_.noteNodeVersion(frame.node_id, known->fw_version, clock_.millis());
-        logText(LogSource::Node, &frame.node_id, LogCategory::Firmware, LogLevel::Info,
-                frame.info_text);
-        if (broadcast_mode) {
-          logText(LogSource::Node, &frame.node_id, LogCategory::EspNow, LogLevel::Warn,
-                  "Knoten sendet Broadcast-Fallback");
+        char normalized[12];
+        normalizeFirmwareTag(frame.info_text, normalized, sizeof(normalized));
+        std::snprintf(known->fw_version, sizeof(known->fw_version), "%s", normalized);
+        if (isBroadcastMac(from)) {
+          known->link_broadcast = true;
         }
+        firmware_.noteNodeVersion(frame.node_id, known->fw_version, clock_.millis());
+        char line[48];
+        std::snprintf(line, sizeof(line), "Firmware %s", known->fw_version);
+        logText(LogSource::Node, &frame.node_id, LogCategory::Firmware, LogLevel::Info, line);
       }
       continue;
     }
@@ -170,18 +188,20 @@ void GatewayApplication::poll() {
           radio_.send(frame.node_id, bytes, kFrameSize);
         }
       }
-      if (firmware_.wantsUpdate(frame.node_id)) {
-        RadioOrder order;
-        order.used = true;
-        order.mac = frame.node_id;
-        order.command = kCommandUpdateFirmware;
-        sendOrder(order, frame.sequence, clock_.millis());
-        firmware_.noteCommandSent(frame.node_id, clock_.millis());
-      }
+      firmware_.noteNodeContact(frame.node_id, clock_.millis());
+      replyToNode(frame.node_id, frame.sequence, clock_.millis());
       continue;
     }
     if (frame.type == PacketType::Occupancy || frame.type == PacketType::Heartbeat) {
+      NodeRecord* known = registry_.findMutable(frame.node_id);
+      if (known != nullptr && isBroadcastMac(from)) {
+        known->link_broadcast = true;
+      }
+      firmware_.noteNodeContact(frame.node_id, clock_.millis());
       replyToNode(frame.node_id, frame.sequence, clock_.millis());
+      if (isBroadcastMac(from) && registry_.find(frame.node_id) == nullptr) {
+        continue;
+      }
     }
     const ApplyResult result = registry_.apply(frame, rssi, clock_.millis(), feedback_);
     if (frame.type == PacketType::Occupancy && result.accepted) {
@@ -211,7 +231,24 @@ void GatewayApplication::poll() {
     udp_.sendTo(outbound.ipv4, outbound.port, outbound.data, outbound.length);
   }
   persist();
-  firmware_.poll(clock_.millis());
+  MacAddress prev_active{};
+  NodeOtaPhase prev_phase = NodeOtaPhase::None;
+  if (firmware_.activeMac(prev_active)) {
+    prev_phase = firmware_.otaPhaseOf(prev_active);
+  }
+  firmware_.poll(clock_.millis(), registry_);
+  MacAddress active_after{};
+  if (firmware_.activeMac(active_after) && log_ != nullptr) {
+    const NodeOtaPhase after_phase = firmware_.otaPhaseOf(active_after);
+    if (after_phase != prev_phase) {
+      const NodeUpdateSlot* slot = firmware_.find(active_after);
+      if (slot != nullptr) {
+        char line[160];
+        formatNodeOtaUiLine(registry_, *slot, clock_.millis(), line, sizeof(line));
+        logOtaPhase(log_, clock_, active_after, slot->ota_phase, line);
+      }
+    }
+  }
 }
 
 bool GatewayApplication::assignNode(const MacAddress& mac, uint16_t base_address,
@@ -331,6 +368,11 @@ bool GatewayApplication::sendOrderWithSecret(const RadioOrder& order, uint16_t s
   command.command = order.command;
   command.argument = order.argument;
   command.nonce = nonce;
+  if (order.command == kCommandUpdateFirmware) {
+    std::snprintf(command.firmware_target, sizeof(command.firmware_target), "%s",
+                  order.firmware_target[0] != '\0' ? order.firmware_target
+                                                   : firmware_.targetVersion());
+  }
   uint8_t bytes[kCommandFrameSize];
   if (!encodeAuthCommand(command, secret, bytes)) {
     return false;
@@ -347,16 +389,6 @@ bool GatewayApplication::sendOrder(const RadioOrder& order, uint16_t sequence, u
 }
 
 bool GatewayApplication::replyToNode(const MacAddress& node, uint16_t sequence, uint32_t now_ms) {
-  if (firmware_.wantsUpdate(node)) {
-    RadioOrder update;
-    update.used = true;
-    update.mac = node;
-    update.command = kCommandUpdateFirmware;
-    if (sendOrder(update, sequence, now_ms)) {
-      firmware_.noteCommandSent(node, now_ms);
-      return true;
-    }
-  }
   for (RadioOrder& order : orders_) {
     if (!order.used || !(order.mac == node)) {
       continue;
@@ -379,9 +411,23 @@ bool GatewayApplication::replyToNode(const MacAddress& node, uint16_t sequence, 
   if (!encodeFrame(ack, bytes)) {
     return false;
   }
-  const bool sent = radio_.send(node, bytes, kFrameSize);
-  if (sent) {
+  bool sent = false;
+  if (radio_.send(node, bytes, kFrameSize)) {
+    sent = true;
     logFrame(ack, 0, true, true);
+  }
+  if (firmware_.wantsUpdate(node)) {
+    RadioOrder update;
+    update.used = true;
+    update.mac = node;
+    update.command = kCommandUpdateFirmware;
+    std::snprintf(update.firmware_target, sizeof(update.firmware_target), "%s",
+                  firmware_.targetVersion());
+    const bool cmd_sent = sendOrder(update, sequence, now_ms);
+    firmware_.noteCommandSent(node, now_ms, cmd_sent);
+    if (cmd_sent) {
+      sent = true;
+    }
   }
   return sent;
 }

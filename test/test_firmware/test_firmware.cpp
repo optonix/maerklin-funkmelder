@@ -29,7 +29,7 @@ void test_queue_runs_one_node_at_a_time_and_times_out() {
   queue.setImageReady(true);
   queue.setTargetVersion("v0.1.3");
   TEST_ASSERT_EQUAL_UINT(2, queue.enqueueOutdated(registry, 1000));
-  TEST_ASSERT_TRUE(queue.poll(1000));
+  TEST_ASSERT_TRUE(queue.poll(1000, registry));
   funkmelder::MacAddress active{};
   TEST_ASSERT_TRUE(queue.activeMac(active));
   TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(funkmelder::NodeUpdateState::Updating),
@@ -42,14 +42,30 @@ void test_queue_runs_one_node_at_a_time_and_times_out() {
   queue.noteNodeVersion(first, "v0.1.3", 2000);
   TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(funkmelder::NodeUpdateState::Done),
                           static_cast<uint8_t>(queue.stateOf(first)));
-  TEST_ASSERT_TRUE(queue.poll(2000));
+  TEST_ASSERT_TRUE(queue.poll(2000, registry));
   TEST_ASSERT_TRUE(queue.activeMac(active));
   TEST_ASSERT_TRUE(active == second);
 
-  TEST_ASSERT_FALSE(queue.poll(2000 + funkmelder::FirmwareQueue::kUpdateTimeoutMs));
+  TEST_ASSERT_FALSE(queue.poll(2000 + funkmelder::FirmwareQueue::kUpdateTimeoutMs, registry));
   TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(funkmelder::NodeUpdateState::Error),
                           static_cast<uint8_t>(queue.stateOf(second)));
   TEST_ASSERT_FALSE(queue.busy());
+}
+
+void test_update_command_sent_once_per_phase() {
+  funkmelder::NodeRegistry registry;
+  funkmelder::MacAddress mac = macWith(9);
+  TEST_ASSERT_TRUE(registry.assign(mac, 1, 1, "N"));
+  funkmelder::FirmwareQueue queue;
+  queue.setImageReady(true);
+  queue.setTargetVersion("v0.2.8");
+  TEST_ASSERT_TRUE(queue.enqueue(mac, 1));
+  queue.poll(1, registry);
+  TEST_ASSERT_TRUE(queue.wantsUpdate(mac));
+  queue.noteCommandSent(mac, 10, true);
+  TEST_ASSERT_FALSE(queue.wantsUpdate(mac));
+  TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(funkmelder::NodeOtaPhase::AwaitingNode),
+                          static_cast<uint8_t>(queue.otaPhaseOf(mac)));
 }
 
 void test_firmware_json_lists_update_status() {
@@ -61,7 +77,7 @@ void test_firmware_json_lists_update_status() {
   queue.setImageReady(true);
   queue.setTargetVersion("v0.1.3");
   TEST_ASSERT_TRUE(queue.enqueue(macWith(3), 10));
-  queue.poll(10);
+  queue.poll(10, registry);
 
   funkmelder::FirmwareJsonFields fields;
   fields.gateway_version = "v0.1.3";
@@ -79,6 +95,7 @@ void test_firmware_json_lists_update_status() {
 int runTests() {
   UNITY_BEGIN();
   RUN_TEST(test_queue_runs_one_node_at_a_time_and_times_out);
+  RUN_TEST(test_update_command_sent_once_per_phase);
   RUN_TEST(test_firmware_json_lists_update_status);
   return UNITY_END();
 }

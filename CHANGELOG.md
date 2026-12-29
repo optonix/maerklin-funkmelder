@@ -1,6 +1,20 @@
 # Changelog
 
-## v0.2.7 — 2025-12-29
+## v0.2.8 — 2026-12-29
+
+### Fixed
+
+- **Knoten-OTA-Endlosschleife:** Gateway sendet den Update-Befehl höchstens dreimal und nicht erneut bei jedem Probe, bis ein Timeout abläuft. Der Befehl enthält die Zielversion; Knoten ignorieren Updates, wenn sie bereits auf dem Zielstand sind, und senden Info mit der echten Versionsnummer, bevor OTA startet.
+- **Version „dev+bc“:** Gespeicherte Node-Konfiguration überschrieb die Build-Version mit dem Default `dev`; nach dem Laden wird wieder `FW_VERSION` gesetzt. Versionsvergleich normalisiert legacy `+bc`-Suffixe.
+- **Log-Tab:** Inkrementelles Nachladen (`since`) dedupliziert nach `seq` und verhindert parallele Abrufe.
+
+### Changed
+
+- **Broadcast als Normalmodus:** Knoten senden standardmäßig per Broadcast mit Gateway-Ack (`FUNKMELDER_NODE_BROADCAST_DEFAULT`). Broadcast wird in der UI getrennt von der Version angezeigt.
+- **Knoten-OTA-Status:** Firmware-Tab und Gateway-Log zeigen Phasen (Kontakt, Befehl, AP, Download mit Fortschritt, Erfolg/Fehler) inkl. **Abbrechen** und **Erneut versuchen**.
+- **OTA-Download:** Log-Eintrag wenn der Funk-Loop während `node.bin` pausiert; HTTP-Header `x-ESP8266-Version`.
+
+## v0.2.7 — 2026-12-29
 
 ### Fixed
 
@@ -11,7 +25,7 @@
 
 - Gateway serial line at boot: STA MAC, AP MAC, beacon MAC, Wi-Fi mode, ESP-NOW channel, promiscuous flag.
 
-## v0.2.6 — 2025-12-29
+## v0.2.6 — 2026-12-29
 
 ### Fixed
 

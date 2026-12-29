@@ -1,6 +1,8 @@
 #include "funkmelder/status_api.hpp"
 
 #include "funkmelder/config.hpp"
+#include "funkmelder/firmware_version.hpp"
+#include "funkmelder/node_ota_status.hpp"
 
 #include <cerrno>
 #include <cctype>
@@ -554,6 +556,14 @@ std::size_t writeSnapshotJson(const NodeRegistry& registry, const SnapshotFields
 
 std::size_t writeFirmwareJson(const NodeRegistry& registry, const FirmwareQueue& queue,
                               const FirmwareJsonFields& fields, char* out, std::size_t cap) {
+#if defined(FUNKMELDER_NODE) && !defined(FUNKMELDER_NATIVE)
+  (void)registry;
+  (void)queue;
+  (void)fields;
+  (void)out;
+  (void)cap;
+  return 0;
+#else
   if (out == nullptr || cap < 128) {
     return 0;
   }
@@ -582,15 +592,16 @@ std::size_t writeFirmwareJson(const NodeRegistry& registry, const FirmwareQueue&
     char name[48];
     char fw[24];
     formatMac(node->mac, mac, sizeof(mac));
-    if (!jsonEscape(node->name, name, sizeof(name)) ||
-        !jsonEscape(node->fw_version, fw, sizeof(fw))) {
+    char fw_norm[16];
+    normalizeFirmwareTag(node->fw_version, fw_norm, sizeof(fw_norm));
+    if (!jsonEscape(node->name, name, sizeof(name)) || !jsonEscape(fw_norm, fw, sizeof(fw))) {
       return 0;
     }
     const NodeUpdateState state = queue.stateOf(node->mac);
     const char* status = nodeUpdateStateName(state);
     if (state == NodeUpdateState::Idle) {
-      if (fields.target_version[0] != '\0' && node->fw_version[0] != '\0' &&
-          std::strcmp(node->fw_version, fields.target_version) == 0) {
+      if (fields.target_version[0] != '\0' && fw_norm[0] != '\0' &&
+          firmwareVersionsMatch(fw_norm, fields.target_version)) {
         status = "up-to-date";
       } else if (fields.target_version[0] != '\0') {
         status = "update-available";
@@ -598,11 +609,31 @@ std::size_t writeFirmwareJson(const NodeRegistry& registry, const FirmwareQueue&
         status = "unknown";
       }
     }
-    char item[220];
-    const int n = std::snprintf(
-        item, sizeof(item), "%s{\"mac\":\"%s\",\"name\":\"%s\",\"fw\":\"%s\",\"status\":\"%s\"}",
-        first ? "" : ",", mac, name, fw, status);
-    if (!snprintfFits(n, sizeof(item)) || !appendRaw(out, cap, used, item)) {
+    char detail[160];
+    detail[0] = '\0';
+    const NodeUpdateSlot* slot = queue.find(node->mac);
+    if (slot != nullptr && slot->state != NodeUpdateState::Idle) {
+      formatNodeOtaUiLine(registry, *slot, fields.now_ms, detail, sizeof(detail));
+    }
+    char chunk[144];
+    const int base_n = std::snprintf(
+        chunk, sizeof(chunk), "%s{\"mac\":\"%s\",\"name\":\"%s\",\"fw\":\"%s\",\"status\":\"%s\","
+                              "\"air_broadcast\":%s",
+        first ? "" : ",", mac, name, fw, status, node->link_broadcast ? "true" : "false");
+    if (!snprintfFits(base_n, sizeof(chunk)) || !appendRaw(out, cap, used, chunk)) {
+      return 0;
+    }
+    if (detail[0] != '\0') {
+      if (!appendRaw(out, cap, used, ",\"ota_detail\":\"") ||
+          !appendEscaped(out, cap, used, detail) || !appendRaw(out, cap, used, "\"")) {
+        return 0;
+      }
+    }
+    if (slot != nullptr && slot->state != NodeUpdateState::Idle &&
+        !appendNodeOtaJsonExtras(*slot, fields.now_ms, out, cap, used)) {
+      return 0;
+    }
+    if (!appendRaw(out, cap, used, "}")) {
       return 0;
     }
     first = false;
@@ -611,6 +642,7 @@ std::size_t writeFirmwareJson(const NodeRegistry& registry, const FirmwareQueue&
     return 0;
   }
   return used;
+#endif
 }
 
 }  // namespace funkmelder

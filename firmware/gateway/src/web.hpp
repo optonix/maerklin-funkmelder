@@ -46,6 +46,9 @@ private:
   void handleNodeImageUpload();
   void handleNodeImageDone();
   void handleFirmwareUpdate();
+  void handleFirmwareCancel();
+  void handleFirmwareRetry();
+  void trackOtaStations();
   void handleGatewayGithub();
   void handleNodeGithub();
   void beginOtaProgressStream();
