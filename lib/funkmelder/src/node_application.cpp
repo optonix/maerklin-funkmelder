@@ -1,7 +1,10 @@
 #include "funkmelder/node_application.hpp"
 
+#include "funkmelder/crc16.hpp"
 #include "funkmelder/firmware_version.hpp"
+#include "funkmelder/key_frame.hpp"
 #include "funkmelder/node_air_log.hpp"
+#include "funkmelder/sha256.hpp"
 
 #include <cstdio>
 #include <cstring>
@@ -38,6 +41,13 @@ NodeApplication::NodeApplication(NodeConfig config, MacAddress self,
   broadcast_send_mode_ = true;
 #endif
   info_pending_ = true;
+  if (config_.pending_secret[0] != '\0') {
+    key_pending_flag_ = true;
+  }
+  if (config_.previous_secret[0] != '\0') {
+    key_switched_flag_ = true;
+    key_grace_until_ms_ = 600000u;
+  }
 }
 
 bool NodeApplication::takePersist(NodeConfig& out) {
@@ -51,9 +61,194 @@ bool NodeApplication::takePersist(NodeConfig& out) {
   return true;
 }
 
+void NodeApplication::beginPowerCycle(uint8_t stored_count) {
+  power_cycle_.setStoredCount(stored_count);
+  power_cycle_.onBoot();
+}
+
+bool NodeApplication::takePowerCyclePersist(uint8_t& count_out) {
+  return power_cycle_.takePersist(count_out);
+}
+
+void NodeApplication::tickPowerCycle(uint32_t uptime_ms) {
+  power_cycle_.tick(uptime_ms);
+  if (power_cycle_.adoptTriggered()) {
+    adopt_mode_ = true;
+    adopt_started_ms_ = uptime_ms == 0 ? 1 : uptime_ms;
+    adopt_until_ms_ = uptime_ms + 600000u;
+    adopt_old_gw_logged_ = false;
+    power_cycle_.clearAdoptTrigger();
+    NODE_AIR_LOG("Notfallmodus ausgeloest");
+  }
+  if (adopt_mode_ && uptime_ms >= adopt_until_ms_) {
+    adopt_mode_ = false;
+  }
+  if (key_grace_until_ms_ != 0 && uptime_ms >= key_grace_until_ms_) {
+    config_.previous_secret[0] = '\0';
+    config_.previous_installation_id = 0;
+    key_grace_until_ms_ = 0;
+    key_switched_flag_ = false;
+    identity_dirty_ = true;
+  }
+}
+
+uint8_t NodeApplication::nodeAirFlags() const {
+  uint8_t flags = 0;
+  if (adopt_mode_) {
+    flags = static_cast<uint8_t>(flags | kNodeFlagAdopt);
+  }
+  if (key_pending_flag_) {
+    flags = static_cast<uint8_t>(flags | kNodeFlagKeyPending);
+  }
+  if (key_switched_flag_) {
+    flags = static_cast<uint8_t>(flags | kNodeFlagKeySwitched);
+  }
+  return flags;
+}
+
+void NodeApplication::stampFrameFlags(uint8_t* frame, std::size_t length) const {
+  if (frame == nullptr || length != kFrameSize) {
+    return;
+  }
+  frame[13] = nodeAirFlags();
+  const uint16_t crc = crc16CcittFalse(frame, 22);
+  frame[22] = static_cast<uint8_t>(crc);
+  frame[23] = static_cast<uint8_t>(crc >> 8);
+}
+
+bool NodeApplication::decodeKeyCommandAny(const uint8_t* data, std::size_t length, KeyCommand& out) {
+  if (decodeKeyCommand(data, length, config_.secret, out)) {
+    return true;
+  }
+  if (config_.previous_secret[0] != '\0' &&
+      decodeKeyCommand(data, length, config_.previous_secret, out)) {
+    return true;
+  }
+  if (config_.pending_secret[0] != '\0' &&
+      decodeKeyCommand(data, length, config_.pending_secret, out)) {
+    return true;
+  }
+  if (config_.secret[0] == '\0' && decodeKeyCommand(data, length, kDefaultCommandSecret, out)) {
+    return true;
+  }
+  return false;
+}
+
+void NodeApplication::applyKeySwitch(uint32_t now_ms) {
+  if (config_.pending_secret[0] == '\0') {
+    return;
+  }
+  std::snprintf(config_.previous_secret, sizeof(config_.previous_secret), "%s", config_.secret);
+  config_.previous_installation_id = config_.installation_id;
+  std::snprintf(config_.secret, sizeof(config_.secret), "%s", config_.pending_secret);
+  config_.pending_secret[0] = '\0';
+  config_.installation_id = installationId(config_.secret);
+  key_pending_flag_ = false;
+  key_switched_flag_ = true;
+  key_grace_until_ms_ = now_ms + 600000u;
+  identity_dirty_ = true;
+  controller_.setConfig(config_);
+}
+
+bool NodeApplication::acceptBeaconFrame(const DecodedFrame& frame, uint32_t now_ms) {
+  if (acceptGatewayBeacon(config_.gateway, config_.installation_id, frame.node_id,
+                          frame.uptime_ms)) {
+    return true;
+  }
+  if (config_.previous_installation_id != 0 &&
+      frame.uptime_ms == config_.previous_installation_id) {
+    return true;
+  }
+  if (config_.pending_secret[0] != '\0' &&
+      frame.uptime_ms == installationId(config_.pending_secret)) {
+    return true;
+  }
+  (void)now_ms;
+  return false;
+}
+
+void NodeApplication::sendAdoptRequest(uint32_t now_ms) {
+  if (last_adopt_request_ms_ != 0 &&
+      static_cast<uint32_t>(now_ms - last_adopt_request_ms_) < 2000) {
+    return;
+  }
+  last_adopt_request_ms_ = now_ms;
+  DecodedFrame req;
+  req.type = PacketType::AdoptRequest;
+  req.node_id = self_;
+  req.wifi_channel = channel_.channel();
+  req.flags = kNodeFlagAdopt;
+  req.sequence = 1;
+  uint8_t bytes[kFrameSize];
+  if (encodeFrame(req, bytes)) {
+    MacAddress broadcast{};
+    std::memset(broadcast.bytes, 0xFF, 6);
+    radio_.send(broadcast, bytes, kFrameSize);
+  }
+}
+
+void NodeApplication::maybeAdoptFromBeacon(const DecodedFrame& frame, uint32_t now_ms) {
+  if (!adopt_mode_) {
+    return;
+  }
+  const bool waited =
+      adopt_started_ms_ != 0 && static_cast<uint32_t>(now_ms - adopt_started_ms_) >= 30000u;
+  const bool own_fresh =
+      last_beacon_ms_ != 0 && static_cast<uint32_t>(now_ms - last_beacon_ms_) < 30000u;
+  if (!waited || own_fresh) {
+    if (own_fresh && !adopt_old_gw_logged_) {
+      adopt_old_gw_logged_ = true;
+      NODE_AIR_LOG("Notfallmodus ausgeloest, altes Gateway aktiv – keine Aenderung");
+    }
+    return;
+  }
+  if ((frame.flags & kBeaconFlagLearnOpen) == 0) {
+    return;
+  }
+  sendAdoptRequest(now_ms);
+}
+
 void NodeApplication::handleAir(const uint8_t* data, std::size_t length, uint32_t now_ms) {
-  AuthCommand command;
+  KeyOffer offer;
+  if (adopt_mode_ && decodeKeyOffer(data, length, offer) && offer.node == self_) {
+    std::snprintf(config_.secret, sizeof(config_.secret), "%s", offer.secret);
+    config_.gateway = offer.gateway;
+    config_.installation_id = installationId(config_.secret);
+    config_.wifi_channel = offer.wifi_channel;
+    identity_dirty_ = true;
+    controller_.setConfig(config_);
+    adopt_mode_ = false;
+    info_pending_ = true;
+    NODE_AIR_LOG("Adopt: neuer Schluessel uebernommen");
+    return;
+  }
+  KeyCommand key_cmd;
+  if (decodeKeyCommandAny(data, length, key_cmd) && key_cmd.target == self_) {
+    if (key_cmd.command == kCommandSetKeyPending && key_cmd.new_secret[0] != '\0') {
+      std::snprintf(config_.pending_secret, sizeof(config_.pending_secret), "%s",
+                    key_cmd.new_secret);
+      key_pending_flag_ = true;
+      identity_dirty_ = true;
+      channel_.noteAck(key_cmd.sequence, channel_.channel(), now_ms);
+      return;
+    }
+    if (key_cmd.command == kCommandConfirmKey) {
+      applyKeySwitch(now_ms);
+      channel_.noteAck(key_cmd.sequence, channel_.channel(), now_ms);
+      return;
+    }
+  }
+  AuthCommand command{};
   if (decodeAuthCommandForNode(data, length, config_.secret, command) && command.target == self_) {
+    // fall through to existing command handling
+  } else if (config_.previous_secret[0] != '\0' &&
+             decodeAuthCommand(data, length, config_.previous_secret, command) &&
+             command.target == self_) {
+    // grace: accept commands signed with previous key
+  } else {
+    command.command = 0;
+  }
+  if (command.command != 0 && command.target == self_) {
     if (command.command == kCommandEnterConfig) {
       channel_.noteAck(command.sequence, channel_.channel(), now_ms);
       remote_config_ = true;
@@ -91,14 +286,17 @@ void NodeApplication::handleAir(const uint8_t* data, std::size_t length, uint32_
   if (frame.type == PacketType::Ack && frame.node_id == self_) {
     channel_.noteAck(frame.sequence, frame.wifi_channel, now_ms);
   } else if (frame.type == PacketType::Beacon) {
-    if (acceptGatewayBeacon(config_.gateway, config_.installation_id, frame.node_id,
-                            frame.uptime_ms)) {
+    maybeAdoptFromBeacon(frame, now_ms);
+    if (acceptBeaconFrame(frame, now_ms)) {
       char gw[20];
       formatMac(frame.node_id, gw, sizeof(gw));
       NODE_AIR_LOG("beacon ok ch=%u gw=%s mode=%u", frame.wifi_channel, gw,
                    static_cast<unsigned>(channel_.mode()));
       last_beacon_ms_ = now_ms;
-      if (frame.node_id != config_.gateway || frame.uptime_ms != config_.installation_id) {
+      const bool current_id = frame.uptime_ms == config_.installation_id ||
+                              config_.installation_id == 0;
+      if (current_id &&
+          (frame.node_id != config_.gateway || frame.uptime_ms != config_.installation_id)) {
         config_.gateway = frame.node_id;
         config_.installation_id = frame.uptime_ms;
         identity_dirty_ = true;
@@ -161,6 +359,7 @@ NodeStep NodeApplication::poll() {
     return NodeStep::Config;
   }
   const uint32_t now = clock_.millis();
+  tickPowerCycle(now);
 
   if (listening_) {
     uint8_t buffer[kAirCapacity];
@@ -275,7 +474,10 @@ NodeStep NodeApplication::poll() {
         pending_ota_target_[0] = '\0';
       }
     }
-    const bool sent = radio_.send(dest, decision.frame, kFrameSize);
+    uint8_t stamped[kFrameSize];
+    std::memcpy(stamped, decision.frame, kFrameSize);
+    stampFrameFlags(stamped, kFrameSize);
+    const bool sent = radio_.send(dest, stamped, kFrameSize);
     if (!sent) {
       if (!handleSendFailure(now)) {
         radio_.stop();
@@ -291,7 +493,7 @@ NodeStep NodeApplication::poll() {
     }
     radio_.start(channel_.channel(), true);
     DecodedFrame sent_frame;
-    if (decodeFrame(decision.frame, kFrameSize, sent_frame)) {
+    if (decodeFrame(stamped, kFrameSize, sent_frame)) {
       channel_.noteDataSent(sent_frame.sequence, now);
     }
     listening_ = true;

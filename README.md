@@ -50,6 +50,7 @@ zu überfahren. **2,4-GHz-Kanal im Router fest einstellen** (z. B. 1, 6 oder 11)
 das Ethernet-Gateway nutzen. Ausführlich: [docs/wlan.md](docs/wlan.md).
 
 Einrichtung und Fern-OTA: ebenfalls [docs/wlan.md](docs/wlan.md).
+Gateway tauschen und Notfallübernahme: [docs/notfall-gateway.md](docs/notfall-gateway.md).
 
 Ausführlich: [docs/architektur.md](docs/architektur.md).
 

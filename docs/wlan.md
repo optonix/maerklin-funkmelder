@@ -76,7 +76,8 @@ optionaler Eintrag von Hand. Standard ist ein aktiver Eingang (K1).
 Nach zwei erfolglosen Suchläufen öffnet der Knoten das Portal. GPIO0 beim
 Start tut das sofort.
 
-Im Portal denselben Schlüssel eintragen. Die Kanalzahl 1…4 setzt man später
+Im Portal denselben Schlüssel eintragen wie auf dem Gateway (Einstellungen,
+Anzeigen). Die Kanalzahl 1…4 setzt man später
 von der Statusseite oder mit:
 
 ```bash

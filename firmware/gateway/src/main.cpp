@@ -2,7 +2,12 @@
 #include "version.hpp"
 #include "web.hpp"
 
+#include <Preferences.h>
+
 #include "funkmelder/event_log.hpp"
+#include "funkmelder/secret_util.hpp"
+
+#include <esp_system.h>
 
 #if defined(FUNKMELDER_GATEWAY_WIFI)
 #include "wifi_uplink.hpp"
@@ -40,8 +45,9 @@ void setup() {
   Serial.printf("funkmelder gateway %s\n", FW_VERSION);
   g_store.begin();
 
-  funkmelder::GatewayConfig config = funkmelder::defaultGatewayConfig();
-  char text[400];
+  static funkmelder::GatewayConfig config;
+  config = funkmelder::defaultGatewayConfig();
+  static char text[512];
   if (g_store.loadText(kGatewayPath, text, sizeof(text))) {
     funkmelder::GatewayConfig parsed;
     if (funkmelder::parseGatewayConfig(text, parsed)) {
@@ -69,6 +75,11 @@ void setup() {
     Serial.println("UDP bind failed");
   }
 
+  if (funkmelder::secretIsEmpty(config.secret)) {
+    auto rng = []() -> uint32_t { return esp_random(); };
+    funkmelder::generatePrintableSecret(config.secret, sizeof(config.secret), rng);
+    Serial.println("neuer Installationsschluessel erzeugt");
+  }
   g_app = new funkmelder::GatewayApplication(config, g_clock, g_radio, g_udp, &g_store);
   g_app->setEventLog(&g_log);
   g_log.add(millis(), funkmelder::LogSource::Gateway, nullptr, funkmelder::LogCategory::System,
@@ -78,6 +89,14 @@ void setup() {
   g_app->observeChannel(channel, millis());
   g_app->startLearnWindow(millis());
   g_app->loadRegistry();
+#if defined(FUNKMELDER_GATEWAY_WIFI)
+  {
+    Preferences prefs;
+    prefs.begin("funkmelder", false);
+    prefs.putString("secret", config.secret);
+    prefs.end();
+  }
+#endif
   g_site = new funkmelder::StatusSite(*g_app, g_log, &g_radio, channel);
   g_site->begin();
   Serial.printf("Z21 UDP %u, ESP-NOW channel %u, nodes %u\n", config.udp_port, channel,

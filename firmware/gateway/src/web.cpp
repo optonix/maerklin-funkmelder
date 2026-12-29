@@ -6,6 +6,8 @@
 #include "funkmelder/log_api.hpp"
 #include "funkmelder/live_event.hpp"
 #include "funkmelder/ota_progress.hpp"
+#include "funkmelder/key_rollover.hpp"
+#include "funkmelder/secret_util.hpp"
 #include "funkmelder/status_api.hpp"
 #include "ui_gz.hpp"
 #include "version.hpp"
@@ -15,6 +17,7 @@
 #include <Preferences.h>
 #include <Update.h>
 #include <WiFi.h>
+#include <esp_system.h>
 #include <esp_wifi.h>
 
 #include <cstdio>
@@ -96,7 +99,16 @@ void StatusSite::begin() {
   server_.on("/api/snapshot", HTTP_GET, [this]() { handleSnapshot(); });
   server_.on("/api/nodes", HTTP_GET, [this]() { handleNodes(); });
   server_.on("/api/feedback", HTTP_GET, [this]() { handleFeedback(); });
-  server_.on("/api/export", HTTP_GET, [this]() { handleExport(); });
+  server_.on("/api/export", HTTP_GET, [this]() {
+    if (guard()) handleExport();
+  });
+  server_.on("/api/secret", HTTP_GET, [this]() {
+    if (guard()) handleSecretGet();
+  });
+  server_.on("/api/key", HTTP_GET, [this]() { handleKeyStatus(); });
+  server_.on("/api/key/rollover", HTTP_POST, [this]() {
+    if (guard()) handleKeyRollover();
+  });
   server_.on("/api/login", HTTP_POST, [this]() { handleLogin(); });
   server_.on("/api/password", HTTP_POST, [this]() { handlePassword(); });
   server_.on("/api/nodes", HTTP_POST, [this]() {
@@ -164,6 +176,14 @@ void StatusSite::begin() {
 }
 
 void StatusSite::handle() {
+  static char last_secret[32]{};
+  if (std::strcmp(last_secret, app_.config().secret) != 0) {
+    std::snprintf(last_secret, sizeof(last_secret), "%s", app_.config().secret);
+    Preferences prefs;
+    prefs.begin("funkmelder", false);
+    prefs.putString("secret", last_secret);
+    prefs.end();
+  }
   syncOtaAccessPoint();
   trackOtaStations();
   drainRadioEvents();
@@ -232,7 +252,24 @@ std::size_t StatusSite::fillSnapshot(char* out, std::size_t cap) {
     candidates[i].channel = seen[i].channel;
     candidates[i].age_ms = now - seen[i].seen_ms;
   }
-  return writeSnapshotJson(app_.registry(), fields, candidates, n, now, out, cap);
+  const std::size_t written =
+      writeSnapshotJson(app_.registry(), fields, candidates, n, now, out, cap);
+  if (written < 2 || out[written - 1] != '}') {
+    return written;
+  }
+  char extra[160];
+  const int m = std::snprintf(
+      extra, sizeof(extra),
+      ",\"secret_is_default\":%s,\"secret_set\":%s,\"rollover_ready\":%s,\"rollover_active\":%s}",
+      app_.secretIsDefault() ? "true" : "false",
+      app_.config().secret[0] != '\0' ? "true" : "false",
+      app_.keyRolloverReady() ? "true" : "false",
+      app_.keyRollover().active() ? "true" : "false");
+  if (m < 0 || written - 1 + static_cast<std::size_t>(m) >= cap) {
+    return written;
+  }
+  std::memcpy(out + written - 1, extra, static_cast<std::size_t>(m) + 1);
+  return written - 1 + static_cast<std::size_t>(m);
 }
 
 void StatusSite::serveUi() {
@@ -393,7 +430,7 @@ void StatusSite::handleAdopt() {
 
 void StatusSite::handleExport() {
   char* body = new char[kJsonCap];
-  if (writeMappingBackup(app_.registry(), body, kJsonCap) == 0) {
+  if (writeMappingBackup(app_.registry(), app_.config().secret, body, kJsonCap) == 0) {
     delete[] body;
     sendJson(500, "{\"error\":\"buffer\"}");
     return;
@@ -406,9 +443,22 @@ void StatusSite::handleExport() {
 void StatusSite::handleImport() {
   char error[80];
   const String body = server_.arg("plain");
+  const bool has_secret = body.indexOf("\"secret\"") >= 0;
+  if (has_secret && server_.arg("restore_secret") != "1") {
+    server_.send(409, "text/plain; charset=utf-8",
+                 "Sicherung enthaelt den Schluessel, Bestaetigung noetig");
+    return;
+  }
   if (!app_.importMapping(body.c_str(), error, sizeof(error))) {
     server_.send(409, "text/plain; charset=utf-8", error);
     return;
+  }
+  if (app_.importedSecret()[0] != '\0') {
+    app_.setSharedSecret(app_.importedSecret());
+    Preferences prefs;
+    prefs.begin("funkmelder", false);
+    prefs.putString("secret", app_.importedSecret());
+    prefs.end();
   }
   server_.send(200, "text/plain; charset=utf-8", "ok");
 }
@@ -426,18 +476,75 @@ void StatusSite::handleWifi() {
 #endif
 }
 
-void StatusSite::handleSecret() {
-  const String secret = server_.arg("secret");
-  if (secret.length() < 4) {
-    server_.send(400, "text/plain; charset=utf-8", "Schluessel zu kurz");
+void StatusSite::handleSecretGet() {
+  char body[80];
+  std::snprintf(body, sizeof(body), "{\"secret\":\"%s\"}", app_.config().secret);
+  sendJson(200, body);
+}
+
+void StatusSite::handleKeyStatus() {
+  char* body = new char[4096];
+  int used = std::snprintf(body, 4096,
+                           "{\"secret_is_default\":%s,\"rollover_ready\":%s,\"rollover_active\":%s,"
+                           "\"nodes\":[",
+                           app_.secretIsDefault() ? "true" : "false",
+                           app_.keyRolloverReady() ? "true" : "false",
+                           app_.keyRollover().active() ? "true" : "false");
+  const KeyRolloverSession& session = app_.keyRollover();
+  for (std::size_t i = 0; i < session.slotCount(); ++i) {
+    const KeyRolloverNodeSlot* slot = session.slotAt(i);
+    if (slot == nullptr) {
+      continue;
+    }
+    char mac[18];
+    formatMac(slot->mac, mac, sizeof(mac));
+    const int n = std::snprintf(body + used, 4096 - used,
+                                "%s{\"mac\":\"%s\",\"state\":\"%s\",\"retries\":%u}",
+                                i == 0 ? "" : ",", mac, keyRolloverStateName(slot->state),
+                                slot->retries);
+    if (n < 0 || used + n >= 4096) {
+      break;
+    }
+    used += n;
+  }
+  if (used + 3 < 4096) {
+    body[used++] = ']';
+    body[used++] = '}';
+    body[used] = '\0';
+  }
+  sendJson(200, body);
+  delete[] body;
+}
+
+void StatusSite::handleKeyRollover() {
+  char generated[32];
+  const char* next = server_.arg("secret").c_str();
+  if (server_.arg("secret").length() < 4) {
+    auto rng = []() -> uint32_t { return esp_random(); };
+    if (!generatePrintableSecret(generated, sizeof(generated), rng)) {
+      server_.send(500, "text/plain; charset=utf-8", "Zufall fehlgeschlagen");
+      return;
+    }
+    next = generated;
+  }
+  if (app_.registry().usedCount() > 0 && !app_.keyRolloverReady()) {
+    server_.send(409, "text/plain; charset=utf-8",
+                 "Zuerst alle Melder auf Firmware v0.3.0 aktualisieren");
     return;
   }
-  app_.setSharedSecret(secret.c_str());
+  if (!app_.startKeyRollover(next)) {
+    server_.send(409, "text/plain; charset=utf-8", "Schluesselwechsel nicht gestartet");
+    return;
+  }
   Preferences prefs;
   prefs.begin("funkmelder", false);
-  prefs.putString("secret", secret);
+  prefs.putString("secret", app_.config().secret);
   prefs.end();
   server_.send(200, "text/plain; charset=utf-8", "ok");
+}
+
+void StatusSite::handleSecret() {
+  handleKeyRollover();
 }
 
 void StatusSite::handleReboot() {

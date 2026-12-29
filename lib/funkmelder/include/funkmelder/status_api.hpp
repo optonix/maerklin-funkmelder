@@ -78,9 +78,14 @@ struct MappingNode {
   char note[32]{};
 };
 
-// Backup is the JSON object {"version":1,"nodes":[{mac,name,note,base,channels}]}.
+// Backup v1: {"version":1,"nodes":[...]}.
+// Backup v2 adds "secret" (confidential). Import accepts both.
 std::size_t writeMappingBackup(const NodeRegistry& registry, char* out, std::size_t cap);
+std::size_t writeMappingBackup(const NodeRegistry& registry, const char* secret, char* out,
+                               std::size_t cap);
 bool restoreMappingBackup(NodeRegistry& registry, const char* json, char* error,
                           std::size_t error_cap);
+bool restoreMappingBackup(NodeRegistry& registry, const char* json, char* error,
+                          std::size_t error_cap, char* secret_out, std::size_t secret_cap);
 
 }  // namespace funkmelder

@@ -388,10 +388,24 @@ NodeHealth nodeHealth(const NodeRecord& node, uint32_t now_ms, uint32_t stale_af
 }
 
 std::size_t writeMappingBackup(const NodeRegistry& registry, char* out, std::size_t cap) {
+  return writeMappingBackup(registry, nullptr, out, cap);
+}
+
+std::size_t writeMappingBackup(const NodeRegistry& registry, const char* secret, char* out,
+                               std::size_t cap) {
   if (out == nullptr || cap < 32) {
     return 0;
   }
-  int used = std::snprintf(out, cap, "{\"version\":1,\"nodes\":[");
+  int used = 0;
+  if (secret != nullptr && secret[0] != '\0') {
+    char escaped[80];
+    if (!jsonEscape(secret, escaped, sizeof(escaped))) {
+      return 0;
+    }
+    used = std::snprintf(out, cap, "{\"version\":2,\"secret\":\"%s\",\"nodes\":[", escaped);
+  } else {
+    used = std::snprintf(out, cap, "{\"version\":1,\"nodes\":[");
+  }
   if (used < 0 || static_cast<std::size_t>(used) >= cap) {
     return 0;
   }
@@ -433,6 +447,14 @@ std::size_t writeMappingBackup(const NodeRegistry& registry, char* out, std::siz
 
 bool restoreMappingBackup(NodeRegistry& registry, const char* json, char* error,
                           std::size_t error_cap) {
+  return restoreMappingBackup(registry, json, error, error_cap, nullptr, 0);
+}
+
+bool restoreMappingBackup(NodeRegistry& registry, const char* json, char* error,
+                          std::size_t error_cap, char* secret_out, std::size_t secret_cap) {
+  if (secret_out != nullptr && secret_cap > 0) {
+    secret_out[0] = '\0';
+  }
   MappingNode* rows = nullptr;
   auto fail = [&](const char* text) {
     delete[] rows;
@@ -444,6 +466,12 @@ bool restoreMappingBackup(NodeRegistry& registry, const char* json, char* error,
   };
   if (json == nullptr) {
     return fail("leer");
+  }
+  if (secret_out != nullptr && secret_cap > 0) {
+    const char* secret_at = findToken(json, "secret");
+    if (secret_at != nullptr && *secret_at == '"') {
+      readJsonString(secret_at, secret_out, secret_cap);
+    }
   }
   rows = new MappingNode[kMaxNodes];
   std::size_t count = 0;

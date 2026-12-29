@@ -23,6 +23,13 @@ void fillFromRequest(ESP8266WebServer& server, NodeConfig& config) {
                 server.arg("rx_window_ms").c_str(), server.arg("secret").c_str());
   NodeConfig parsed;
   if (parseNodeConfig(text, parsed) && validInputCount(parsed.channel_count)) {
+    std::snprintf(parsed.pending_secret, sizeof(parsed.pending_secret), "%s", config.pending_secret);
+    std::snprintf(parsed.previous_secret, sizeof(parsed.previous_secret), "%s",
+                  config.previous_secret);
+    parsed.installation_id = config.installation_id;
+    parsed.previous_installation_id = config.previous_installation_id;
+    parsed.adopt_off_ms = config.adopt_off_ms;
+    std::snprintf(parsed.firmware, sizeof(parsed.firmware), "%s", config.firmware);
     config = parsed;
   }
 }
@@ -78,7 +85,7 @@ void runConfigPortal(NodeConfig& config, NodeStore& store, uint32_t timeout_ms) 
       server.send(400, "text/plain; charset=utf-8", "Kanalzahl 1 bis 4");
       return;
     }
-    char text[320];
+    char text[512];
     if (!writeNodeConfig(config, text, sizeof(text)) || !store.saveText(kNodePath, text)) {
       server.send(500, "text/plain; charset=utf-8", "Speichern fehlgeschlagen");
       return;

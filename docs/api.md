@@ -15,7 +15,10 @@ Danach braucht auch das Ändern des Kennworts einen gültigen Token.
 | `GET /api/snapshot` | Knoten, Kandidaten, Lerncountdown, Z21, IP |
 | `GET /api/nodes` | Knotenliste |
 | `GET /api/feedback` | 20 Modulbytes |
-| `GET /api/export` | Zuordnung als JSON-Download |
+| `GET /api/export` | Sicherung Version 2 inkl. Schlüssel, nur mit Token |
+| `GET /api/secret` | Installationsschlüssel, nur mit Token |
+| `GET /api/key` | Standardschlüssel, Bereitschaft und Stand des Wechsels je Melder |
+| `POST /api/key/rollover` | Eigenen Schlüssel erzeugen und verteilen; optional `secret` |
 | `POST /api/nodes` | `mac`, `base`, `channels`, `name` oder `forget=1` |
 | `POST /api/meta` | `mac`, `name`, `note` (Ort/Gleis) |
 | `POST /api/check` | `mac`, `base`, `channels` → `{"ok":true}` oder Konflikt |
@@ -23,9 +26,9 @@ Danach braucht auch das Ändern des Kennworts einen gültigen Token.
 | `POST /api/config` | signierter Befehl „Konfigurationsmodus“, schon in der vorherigen Fassung enthalten |
 | `POST /api/adopt` | Kandidat aus dem Lernmodus auf die nächste freie Adresse legen |
 | `POST /api/learn` | `on=1` oder `on=0` |
-| `POST /api/import` | JSON-Körper der Sicherung, bei Überlappung 409 und nichts geändert |
+| `POST /api/import` | JSON-Körper der Sicherung. Version 2 mit Schlüssel braucht `restore_secret=1`. Bei Überlappung 409 |
 | `POST /api/wifi` | `ssid`, `psk` (nur WLAN-Gateway) |
-| `POST /api/secret` | Installationsschlüssel ersetzen |
+| `POST /api/secret` | wie `/api/key/rollover` |
 | `POST /api/password` | Admin-Kennwort setzen oder ändern |
 | `POST /api/reboot` | Neustart |
 | `POST /api/ota` | Gateway-`.bin` als Datei `firmware`, Fortschritt im Browser |
@@ -37,8 +40,10 @@ Danach braucht auch das Ändern des Kennworts einen gültigen Token.
 Die Sicherung hat die Form
 
 ```json
-{"version":1,"nodes":[{"mac":"aa:bb:cc:dd:ee:01","name":"Ost","note":"Gleis 3","base":1,"channels":1}]}
+{"version":2,"secret":"…","nodes":[{"mac":"aa:bb:cc:dd:ee:01","name":"Ost","note":"Gleis 3","base":1,"channels":1}]}
 ```
+
+Version 1 ohne `secret` bleibt gültig. Die Datei ist vertraulich.
 
 `tools/node_admin.py` übergibt `--password` und holt den Token selbst.
 

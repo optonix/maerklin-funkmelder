@@ -68,7 +68,7 @@ bool decodeFrame(const uint8_t* data, std::size_t length, DecodedFrame& out) {
   }
   const uint8_t type = data[3];
   if (type < static_cast<uint8_t>(PacketType::Occupancy) ||
-      type > static_cast<uint8_t>(PacketType::Info) ||
+      type > static_cast<uint8_t>(PacketType::AdoptRequest) ||
       type == static_cast<uint8_t>(PacketType::AuthCommand)) {
     return false;
   }
@@ -237,6 +237,8 @@ const char* packetTypeName(PacketType type) {
       return "AuthCommand";
     case PacketType::Info:
       return "Info";
+    case PacketType::AdoptRequest:
+      return "AdoptRequest";
   }
   return "?";
 }

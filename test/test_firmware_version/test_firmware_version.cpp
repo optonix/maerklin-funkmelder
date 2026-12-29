@@ -10,6 +10,12 @@ void test_normalize_strips_bc_suffix() {
   TEST_ASSERT_EQUAL_STRING("v0.2.7", out);
 }
 
+void test_version_at_least_030() {
+  TEST_ASSERT_FALSE(funkmelder::firmwareVersionAtLeast("v0.2.11", 0, 3, 0));
+  TEST_ASSERT_TRUE(funkmelder::firmwareVersionAtLeast("v0.3.0", 0, 3, 0));
+  TEST_ASSERT_TRUE(funkmelder::firmwareVersionAtLeast("v0.3.1", 0, 3, 0));
+}
+
 void test_version_match_ignores_legacy_suffix() {
   TEST_ASSERT_TRUE(funkmelder::firmwareVersionsMatch("dev+bc", "dev"));
   TEST_ASSERT_TRUE(funkmelder::firmwareVersionsMatch("v0.2.8", "v0.2.8"));
@@ -19,6 +25,7 @@ void test_version_match_ignores_legacy_suffix() {
 int runTests() {
   UNITY_BEGIN();
   RUN_TEST(test_normalize_strips_bc_suffix);
+  RUN_TEST(test_version_at_least_030);
   RUN_TEST(test_version_match_ignores_legacy_suffix);
   return UNITY_END();
 }

@@ -1,5 +1,6 @@
 #include "wifi_uplink.hpp"
 
+#include "funkmelder/secret_util.hpp"
 #include "version.hpp"
 
 #include <ArduinoOTA.h>
@@ -85,8 +86,8 @@ void WifiUplink::portal(GatewayConfig& config) {
   char ap_name[32];
   std::snprintf(ap_name, sizeof(ap_name), "Funkmelder-GW-%02X%02X", mac[4], mac[5]);
   if (config.secret[0] == '\0') {
-    std::snprintf(config.secret, sizeof(config.secret), "%08lx",
-                  static_cast<unsigned long>(esp_random()));
+    auto rng = []() -> uint32_t { return esp_random(); };
+    funkmelder::generatePrintableSecret(config.secret, sizeof(config.secret), rng);
   }
   WiFi.persistent(false);
   WiFi.mode(WIFI_AP);

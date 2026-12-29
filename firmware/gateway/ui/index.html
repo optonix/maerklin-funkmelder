@@ -136,6 +136,7 @@ button:disabled { opacity: 0.55; cursor: not-allowed; }
   <div class="spacer"></div>
   <button id="theme" class="ghost" type="button">Hell/Dunkel</button>
 </header>
+<div id="key-banner" hidden></div>
 <main id="app"></main>
 <dialog id="login"><form method="dialog" class="form" id="login-form">
   <h2 id="login-title">Anmeldung</h2>
@@ -1453,6 +1454,23 @@ function paintFirmware() {
   mountFirmwareShell();
   syncFirmwareView();
 }
+function paintKeyBanner() {
+  const el = $("#key-banner");
+  if (!el) return;
+  if (!snap || !snap.secret_is_default) { el.hidden = true; el.innerHTML = ""; return; }
+  el.hidden = false;
+  el.innerHTML = `<article class="panel" style="margin:12px 16px;border-color:var(--warn)">
+    <p><b>Standardschlüssel aktiv.</b> Das Gateway verwendet noch den gemeinsamen Schlüssel <code>funkmelder</code>.</p>
+    <button class="primary" id="banner-roll" type="button">Eigenen Schlüssel erzeugen und an alle Melder verteilen</button>
+    <p class="muted" id="banner-hint"></p></article>`;
+  const ready = snap.rollover_ready || !(snap.nodes && snap.nodes.length);
+  $("#banner-hint").textContent = ready ? "" : "Zuerst alle Melder auf Firmware v0.3.0 aktualisieren (Tab Firmware).";
+  $("#banner-roll").disabled = !ready || snap.rollover_active;
+  $("#banner-roll").onclick = async () => {
+    try { await api("/api/key/rollover", {}); toast("Schlüsselwechsel gestartet"); await refresh(); }
+    catch (e) { toast(e.message); }
+  };
+}
 function paintSettings() {
   app.innerHTML = `<div class="cards">
     <article class="panel form"><h2>WLAN</h2>
@@ -1460,9 +1478,12 @@ function paintSettings() {
       <label>Passwort<input id="psk" type="password" placeholder="unverändert lassen"></label>
       <button class="primary" id="wifi" type="button">Speichern und neu verbinden</button></article>
     <article class="panel form"><h2>Anlage</h2>
-      <label>Installationsschlüssel<input id="secret" type="password" placeholder="nur ersetzen, wenn nötig"></label>
-      <p class="muted">Derselbe Schlüssel steht in jedem Knoten. Wer ihn ändert, muss die Knoten neu beschreiben.</p>
-      <button id="secret-btn" type="button">Schlüssel ersetzen</button>
+      <label>Installationsschlüssel<input id="secret" type="password" value="••••••••••••••••" readonly></label>
+      <div class="row"><button id="secret-show" type="button">Anzeigen</button>
+      <button id="secret-copy" type="button">Kopieren</button></div>
+      <p class="muted">Derselbe Schlüssel steht in jedem Melder. Ein Wechsel läuft über Funk, ohne die eingebauten Platinen zu öffnen.</p>
+      <button id="secret-btn" type="button">Eigenen Schlüssel erzeugen und an alle Melder verteilen</button>
+      <div id="roll-status" class="muted"></div>
       <label>Neues Admin-Kennwort<input id="npw" type="password"></label>
       <button id="pw" type="button">Kennwort ändern</button></article>
     <article class="panel"><h2>Z21</h2>
@@ -1472,18 +1493,58 @@ function paintSettings() {
       <p class="muted">Firmware-Updates für Gateway und Melder findest du im Tab Firmware.</p>
       <button class="primary" type="button" id="goto-firmware">Zum Tab Firmware</button></article>
     <article class="panel form"><h2>Sicherung</h2>
-      <button id="exp" type="button">Zuordnung herunterladen</button>
+      <p class="muted"><b>Vertraulich:</b> Die Datei enthält den Installationsschlüssel. Nicht weitergeben.</p>
+      <button id="exp" type="button">Sicherung herunterladen</button>
       <input id="imp" type="file" accept="application/json,.json">
       <button id="restore" type="button">JSON einspielen</button>
       <button class="danger" id="reboot" type="button">Gateway neu starten</button></article>
   </div>`;
   $("#wifi").onclick = async () => { try { await api("/api/wifi", { ssid: $("#ssid").value, psk: $("#psk").value }); toast("WLAN gespeichert"); } catch (e) { toast(e.message); } };
-  $("#secret-btn").onclick = async () => { try { await api("/api/secret", { secret: $("#secret").value }); toast("Schlüssel gespeichert"); } catch (e) { toast(e.message); } };
+  let revealed = "";
+  $("#secret-show").onclick = async () => {
+    try {
+      const data = await api("/api/secret");
+      revealed = data.secret || "";
+      $("#secret").type = $("#secret").type === "password" ? "text" : "password";
+      $("#secret").value = $("#secret").type === "text" ? revealed : "••••••••••••••••";
+    } catch (e) { toast(e.message); }
+  };
+  $("#secret-copy").onclick = async () => {
+    try {
+      if (!revealed) { const data = await api("/api/secret"); revealed = data.secret || ""; }
+      await copyTextToClipboard(revealed); toast("Schlüssel kopiert");
+    } catch (e) { toast(e.message); }
+  };
+  const rollReady = snap.rollover_ready || !(snap.nodes && snap.nodes.length);
+  $("#secret-btn").disabled = !rollReady || snap.rollover_active;
+  if (!rollReady) $("#roll-status").textContent = "Schlüsselwechsel erst möglich, wenn alle Melder v0.3.0 oder neuer laufen. Bitte zuerst im Tab Firmware aktualisieren.";
+  $("#secret-btn").onclick = async () => { try { await api("/api/key/rollover", {}); toast("Schlüsselwechsel gestartet"); await refresh(); } catch (e) { toast(e.message); } };
+  api("/api/key").then(st => {
+    if (!st.nodes || !st.nodes.length) return;
+    $("#roll-status").innerHTML = st.nodes.map(n => esc(n.mac) + ": " + esc(n.state) + " (" + n.retries + ")").join("<br>");
+  }).catch(() => {});
   $("#pw").onclick = async () => { try { const data = await api("/api/password", { password: $("#npw").value }); token = data.token || token; sessionStorage.setItem("fm-token", token); toast("Kennwort geändert"); } catch (e) { toast(e.message); } };
-  $("#exp").onclick = () => { window.location = "/api/export"; };
+  $("#exp").onclick = async () => {
+    try {
+      const headers = {}; if (token) headers["X-Token"] = token;
+      let res = await fetch("/api/export", { headers });
+      if (res.status === 401) { await login(); headers["X-Token"] = token; res = await fetch("/api/export", { headers }); }
+      if (!res.ok) throw new Error(await res.text());
+      const blob = await res.blob();
+      const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = "funkmelder-sicherung.json"; a.click();
+    } catch (e) { toast(e.message); }
+  };
   $("#restore").onclick = async () => {
     const file = $("#imp").files[0]; if (!file) return;
-    try { await api("/api/import", null, await file.text()); toast("Zuordnung ersetzt"); await refresh(); } catch (e) { toast(e.message); }
+    try {
+      const text = await file.text();
+      let path = "/api/import";
+      if (text.indexOf("\"secret\"") >= 0) {
+        if (!confirm("Die Sicherung enthält den Installationsschlüssel und die Zuordnung. Schlüssel wirklich übernehmen?")) return;
+        path = "/api/import?restore_secret=1";
+      }
+      await api(path, null, text); toast("Sicherung eingespielt"); await refresh();
+    } catch (e) { toast(e.message); }
   };
   $("#reboot").onclick = async () => { try { await api("/api/reboot", { yes: "1" }); toast("Startet neu"); } catch (e) { toast(e.message); } };
   $("#goto-firmware").onclick = () => { location.hash = "#/firmware"; };
@@ -1491,6 +1552,7 @@ function paintSettings() {
 async function refresh() {
   try {
     snap = await (await fetch("/api/snapshot")).json();
+    paintKeyBanner();
     if (route === "firmware") await loadFirmware();
     if (wsConnected && route !== "log") {
       refreshRouteInPlace();

@@ -6,6 +6,7 @@
 #include "funkmelder/feedback_model.hpp"
 #include "funkmelder/live_event.hpp"
 #include "funkmelder/firmware_queue.hpp"
+#include "funkmelder/key_rollover.hpp"
 #include "funkmelder/ports.hpp"
 #include "funkmelder/registry.hpp"
 #include "funkmelder/z21_server.hpp"
@@ -48,6 +49,14 @@ public:
   std::size_t candidates(Candidate* out, std::size_t cap) const;
   bool adopt(const MacAddress& mac);
   bool importMapping(const char* json, char* error, std::size_t error_cap);
+  const char* importedSecret() const { return imported_secret_; }
+  bool startKeyRollover(const char* new_secret);
+  bool keyRolloverReady() const;
+  KeyRolloverSession& keyRollover() { return rollover_; }
+  const KeyRolloverSession& keyRollover() const { return rollover_; }
+  bool secretIsDefault() const;
+  void resumeKeyRollover();
+  void persistGatewayConfig();
   FirmwareQueue& firmwareQueue() { return firmware_; }
   const FirmwareQueue& firmwareQueue() const { return firmware_; }
   bool requestNodeUpdate(const MacAddress& mac);
@@ -108,6 +117,8 @@ private:
   RadioOrder orders_[8]{};
   Candidate candidates_[12]{};
   FirmwareQueue firmware_{};
+  KeyRolloverSession rollover_{};
+  char imported_secret_[32]{};
   LiveEventQueue live_events_{};
   uint8_t presence_state_[kMaxNodes]{};
   // 2 + 160 * 70 = 11202 bytes. Keep this off the Arduino loopTask stack
@@ -121,6 +132,11 @@ private:
   bool sendOrderWithSecret(const RadioOrder& order, uint16_t sequence, uint32_t nonce,
                            const char* secret);
   void fillBeacon(DecodedFrame& beacon, uint16_t sequence) const;
+  const char* beaconSecret() const;
+  const char* signingSecretFor(const MacAddress& node) const;
+  bool sendKeyCommand(const MacAddress& node, uint8_t command, uint16_t sequence, uint32_t nonce);
+  void handleAdoptRequest(const DecodedFrame& frame, uint32_t now_ms);
+  void finishRolloverIfReady();
 };
 
 }  // namespace funkmelder

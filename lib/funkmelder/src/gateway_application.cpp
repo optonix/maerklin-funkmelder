@@ -3,6 +3,8 @@
 #include "funkmelder/sha256.hpp"
 #include "funkmelder/config.hpp"
 #include "funkmelder/firmware_version.hpp"
+#include "funkmelder/key_frame.hpp"
+#include "funkmelder/secret_util.hpp"
 #include "funkmelder/node_ota_status.hpp"
 #include "funkmelder/protocol.hpp"
 #include "funkmelder/status_api.hpp"
@@ -41,16 +43,14 @@ GatewayApplication::GatewayApplication(GatewayConfig config, IClock& clock, IRad
 }
 
 void GatewayApplication::loadRegistry() {
-  if (store_ == nullptr) {
-    return;
+  if (store_ != nullptr) {
+    std::size_t length = 0;
+    if (store_->loadBlob(kRegistryKey, registry_blob_, sizeof(registry_blob_), &length) &&
+        registry_.deserialize(registry_blob_, length)) {
+      registry_.restoreFeedback(feedback_);
+    }
   }
-  std::size_t length = 0;
-  if (!store_->loadBlob(kRegistryKey, registry_blob_, sizeof(registry_blob_), &length)) {
-    return;
-  }
-  if (registry_.deserialize(registry_blob_, length)) {
-    registry_.restoreFeedback(feedback_);
-  }
+  resumeKeyRollover();
 }
 
 void GatewayApplication::logText(LogSource src, const MacAddress* mac, LogCategory cat,
@@ -174,6 +174,10 @@ void GatewayApplication::poll() {
               LogLevel::Debug, "Frame entfernt");
       continue;
     }
+    if (frame.type == PacketType::AdoptRequest) {
+      handleAdoptRequest(frame, clock_.millis());
+      continue;
+    }
     logFrame(frame, rssi, false, true);
     if (frame.type == PacketType::Info) {
       if (frame.sequence == 0) {
@@ -215,6 +219,8 @@ void GatewayApplication::poll() {
       continue;
     }
     if (frame.type == PacketType::Occupancy || frame.type == PacketType::Heartbeat) {
+      rollover_.noteNodeFlags(frame.node_id, frame.flags, clock_.millis());
+      rollover_.noteNodeOnline(frame.node_id);
       NodeRecord* known = registry_.findMutable(frame.node_id);
       if (known != nullptr && isBroadcastMac(from)) {
         known->link_broadcast = true;
@@ -272,6 +278,7 @@ void GatewayApplication::poll() {
     udp_.sendTo(outbound.ipv4, outbound.port, outbound.data, outbound.length);
   }
   persist();
+  finishRolloverIfReady();
 }
 
 bool GatewayApplication::assignNode(const MacAddress& mac, uint16_t base_address,
@@ -336,20 +343,114 @@ bool GatewayApplication::forgetNode(const MacAddress& mac) {
 void GatewayApplication::setSharedSecret(const char* secret) {
   if (secret == nullptr) {
     config_.secret[0] = '\0';
+    persistGatewayConfig();
     return;
   }
   std::snprintf(config_.secret, sizeof(config_.secret), "%s", secret);
-  if (store_ != nullptr) {
-    char text[320];
-    if (writeGatewayConfig(config_, text, sizeof(text))) {
-      store_->saveBlob("gateway.cfg", reinterpret_cast<const uint8_t*>(text), std::strlen(text));
-    }
-  }
+  persistGatewayConfig();
 }
 
 void GatewayApplication::observeChannel(uint8_t channel, uint32_t now_ms) {
   beacons_.setChannel(channel, now_ms);
   config_.espnow_channel = beacons_.channel();
+}
+
+const char* GatewayApplication::beaconSecret() const {
+  if (rollover_.active() && rollover_.previousSecret()[0] != '\0') {
+    return rollover_.previousSecret();
+  }
+  return config_.secret;
+}
+
+void GatewayApplication::persistGatewayConfig() {
+  if (store_ == nullptr) {
+    return;
+  }
+  char text[512];
+  if (writeGatewayConfig(config_, text, sizeof(text))) {
+    store_->saveBlob("gateway.cfg", reinterpret_cast<const uint8_t*>(text), std::strlen(text));
+  }
+}
+
+bool GatewayApplication::secretIsDefault() const {
+  return secretIsLegacyDefault(config_.secret);
+}
+
+bool GatewayApplication::keyRolloverReady() const {
+  return rollover_.fleetReady(registry_);
+}
+
+bool GatewayApplication::startKeyRollover(const char* new_secret) {
+  if (new_secret == nullptr || new_secret[0] == '\0' || rollover_.active()) {
+    return false;
+  }
+  if (registry_.usedCount() == 0) {
+    setSharedSecret(new_secret);
+    return true;
+  }
+  if (!rollover_.start(config_.secret, new_secret, registry_)) {
+    return false;
+  }
+  std::snprintf(config_.previous_secret, sizeof(config_.previous_secret), "%s", config_.secret);
+  std::snprintf(config_.pending_secret, sizeof(config_.pending_secret), "%s", new_secret);
+  persistGatewayConfig();
+  logText(LogSource::Gateway, nullptr, LogCategory::System, LogLevel::Info,
+          "Schluesselwechsel gestartet");
+  return true;
+}
+
+void GatewayApplication::resumeKeyRollover() {
+  if (config_.pending_secret[0] == '\0' || registry_.usedCount() == 0) {
+    return;
+  }
+  const char* current =
+      config_.previous_secret[0] != '\0' ? config_.previous_secret : config_.secret;
+  if (rollover_.start(current, config_.pending_secret, registry_)) {
+    logText(LogSource::Gateway, nullptr, LogCategory::System, LogLevel::Info,
+            "Schluesselwechsel fortgesetzt");
+  }
+}
+
+void GatewayApplication::finishRolloverIfReady() {
+  if (!rollover_.active()) {
+    return;
+  }
+  rollover_.markFinishedIfComplete(registry_);
+  char next[32];
+  if (!rollover_.takeFinished(next, sizeof(next))) {
+    return;
+  }
+  if (config_.previous_secret[0] == '\0') {
+    std::snprintf(config_.previous_secret, sizeof(config_.previous_secret), "%s", config_.secret);
+  }
+  config_.pending_secret[0] = '\0';
+  setSharedSecret(next);
+  logText(LogSource::Gateway, nullptr, LogCategory::System, LogLevel::Info,
+          "Schluesselwechsel abgeschlossen");
+}
+
+void GatewayApplication::handleAdoptRequest(const DecodedFrame& frame, uint32_t now_ms) {
+  if (!learn_.enabled(now_ms) || frame.node_id.isZero()) {
+    return;
+  }
+  if (registry_.find(frame.node_id) == nullptr) {
+    rememberCandidate(frame.node_id, 0, beacons_.channel(), now_ms);
+    if (!adopt(frame.node_id)) {
+      return;
+    }
+  }
+  KeyOffer offer;
+  offer.gateway = self_;
+  offer.node = frame.node_id;
+  offer.wifi_channel = beacons_.channel();
+  std::snprintf(offer.secret, sizeof(offer.secret), "%s",
+                config_.secret[0] != '\0' ? config_.secret : kDefaultCommandSecret);
+  uint8_t bytes[kKeyFrameSize];
+  if (encodeKeyOffer(offer, bytes)) {
+    radio_.send(frame.node_id, bytes, kKeyFrameSize);
+    logText(LogSource::Gateway, &frame.node_id, LogCategory::Learn, LogLevel::Info,
+            "Adopt-Anfrage angenommen");
+  }
 }
 
 void GatewayApplication::fillBeacon(DecodedFrame& beacon, uint16_t sequence) const {
@@ -358,7 +459,10 @@ void GatewayApplication::fillBeacon(DecodedFrame& beacon, uint16_t sequence) con
   beacon.node_id = self_;
   beacon.wifi_channel = beacons_.channel();
   beacon.sequence = sequence;
-  beacon.uptime_ms = installationId(config_.secret);
+  beacon.uptime_ms = installationId(beaconSecret());
+  if (learn_.enabled(clock_.millis())) {
+    beacon.flags = kBeaconFlagLearnOpen;
+  }
 }
 
 bool GatewayApplication::enqueueOrder(const MacAddress& node, uint8_t command, uint8_t argument,
@@ -407,10 +511,42 @@ bool GatewayApplication::sendOrderWithSecret(const RadioOrder& order, uint16_t s
   return radio_.send(order.mac, bytes, kCommandFrameSize);
 }
 
+const char* GatewayApplication::signingSecretFor(const MacAddress& node) const {
+  if (rollover_.active()) {
+    const KeyRolloverNodeState st = rollover_.stateOf(node);
+    if (st != KeyRolloverNodeState::Switched) {
+      return rollover_.previousSecret();
+    }
+  }
+  return config_.secret;
+}
+
+bool GatewayApplication::sendKeyCommand(const MacAddress& node, uint8_t command, uint16_t sequence,
+                                        uint32_t nonce) {
+  KeyCommand key;
+  key.target = node;
+  key.sequence = sequence;
+  key.command = command;
+  key.nonce = nonce;
+  if (command == kCommandSetKeyPending) {
+    std::snprintf(key.new_secret, sizeof(key.new_secret), "%s", rollover_.pendingSecret());
+  }
+  uint8_t bytes[kKeyFrameSize];
+  if (!encodeKeyCommand(key, signingSecretFor(node), bytes)) {
+    return false;
+  }
+  return radio_.send(node, bytes, kKeyFrameSize);
+}
+
 bool GatewayApplication::sendOrder(const RadioOrder& order, uint16_t sequence, uint32_t nonce) {
-  const bool primary = sendOrderWithSecret(order, sequence, nonce, config_.secret);
-  if (config_.secret[0] != '\0' && std::strcmp(config_.secret, kDefaultCommandSecret) != 0) {
+  const char* secret = signingSecretFor(order.mac);
+  const bool primary = sendOrderWithSecret(order, sequence, nonce, secret);
+  if (secret[0] != '\0' && std::strcmp(secret, kDefaultCommandSecret) != 0) {
     sendOrderWithSecret(order, sequence, nonce, kDefaultCommandSecret);
+  }
+  if (config_.previous_secret[0] != '\0' &&
+      std::strcmp(config_.previous_secret, secret) != 0) {
+    sendOrderWithSecret(order, sequence, nonce, config_.previous_secret);
   }
   return primary;
 }
@@ -442,6 +578,10 @@ bool GatewayApplication::replyToNode(const MacAddress& node, uint16_t sequence, 
   if (radio_.send(node, bytes, kFrameSize)) {
     sent = true;
     logFrame(ack, 0, true, true);
+  }
+  uint8_t key_cmd = 0;
+  if (rollover_.pollSend(node, now_ms, key_cmd)) {
+    sendKeyCommand(node, key_cmd, sequence, now_ms);
   }
   if (firmware_.wantsUpdate(node)) {
     RadioOrder update;
@@ -625,7 +765,9 @@ bool GatewayApplication::adopt(const MacAddress& mac) {
 }
 
 bool GatewayApplication::importMapping(const char* json, char* error, std::size_t error_cap) {
-  if (!restoreMappingBackup(registry_, json, error, error_cap)) {
+  imported_secret_[0] = '\0';
+  if (!restoreMappingBackup(registry_, json, error, error_cap, imported_secret_,
+                            sizeof(imported_secret_))) {
     return false;
   }
   for (uint16_t address = 1; address <= FeedbackModel::kInputCount; ++address) {
@@ -678,6 +820,7 @@ void GatewayApplication::pollLivePresence(uint32_t now_ms) {
                        static_cast<uint32_t>(now_ms - node->last_seen_ms) > kStaleMs;
     if (stale && presence_state_[i] == 1) {
       presence_state_[i] = 2;
+      rollover_.noteNodeOffline(node->mac);
       pushLivePresence(node->mac, false, now_ms);
     } else if (!stale && presence_state_[i] == 2) {
       presence_state_[i] = 1;

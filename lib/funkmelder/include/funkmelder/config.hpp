@@ -30,7 +30,11 @@ struct NodeConfig {
   uint32_t sample_period_ms = kDefaultSampleMs;
   uint32_t rx_window_ms = kDefaultRxWindowMs;
   char secret[32]{};
+  char pending_secret[32]{};
+  char previous_secret[32]{};
   uint32_t installation_id = 0;
+  uint32_t previous_installation_id = 0;
+  uint16_t adopt_off_ms = 2000;
   char firmware[12] = {'d', 'e', 'v', '\0'};
 
   bool configured() const {
@@ -46,6 +50,8 @@ struct GatewayConfig {
   uint16_t udp_port = kZ21Port;
   char hostname[24] = {'f', 'u', 'n', 'k', 'm', 'e', 'l', 'd', 'e', 'r', '-', 'g', 'w', '\0'};
   char secret[32]{};
+  char previous_secret[32]{};
+  char pending_secret[32]{};
 };
 
 inline bool validInputCount(uint8_t count) {

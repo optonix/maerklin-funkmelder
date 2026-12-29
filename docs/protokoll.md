@@ -74,7 +74,7 @@ verschieben. Überlappende Blöcke werden abgelehnt.
 | 4 | 6 | Knoten-ID, STA-MAC |
 | 10 | 2 | Sequenznummer |
 | 12 | 1 | Kanalzahl 1 bis 4, sonst 0 |
-| 13 | 1 | Flags, reserviert 0 |
+| 13 | 1 | Flags. Beacon: Bit 0 Lernfenster offen. Melder: Bit 0 Notfall, Bit 1 Schlüssel vorgemerkt, Bit 2 Schlüssel gewechselt |
 | 14 | 1 | Belegungsmaske, Bit 0 = K1, 1 = belegt |
 | 15 | 1 | ESP-NOW-Kanal, den der Knoten benutzt |
 | 16 | 2 | Versorgung in mV, 0 wenn unbekannt |
@@ -88,6 +88,7 @@ Zusätzliche Typen im selben 24-Byte-Rahmen:
 | Beacon | 4 | Gateway, Broadcast oder Unicast | Kanal in `wifi_channel`, Absender-MAC des Gateways, `uptime_ms` ist die Installationskennung (nicht die Laufzeit) |
 | Ack | 5 | Gateway an Knoten | `sequence` wiederholt die Anfrage, `node_id` ist der Knoten, `wifi_channel` der Routerkanal |
 | Probe | 6 | Knoten, Broadcast | Kanalsuche. Das Gateway antwortet mit einem Unicast-Beacon |
+| AdoptRequest | 9 | Knoten, Broadcast | Notfallübernahme. Nur im Lernfenster beantwortet |
 
 ESP-NOW hat auf Unicast eine MAC-Quittung des Funkchips. Die reicht nicht für die
 Kanalsuche (Broadcast-Probes werden nicht quittiert) und nicht dafür, dem Knoten
@@ -119,5 +120,15 @@ einen Probe desselben Knotens gesendet, höchstens 3 Minuten lang.
 Belegung und Heartbeat tragen dieselbe absolute Maske. Eine Wiederholung derselben
 Sequenznummer ändert den Zustand nicht. Eine Lücke erhöht nur den Zähler `gaps`
 auf der Statusseite.
+
+### Schlüsselrahmen (72 Byte)
+
+Protokollversion bleibt 1. Rahmen mit 48 Byte (Befehl) und 24 Byte bleiben gültig.
+Ältere Melder verwerfen unbekannte Längen.
+
+| Typ | Wert | Bedeutung |
+| --- | --- | --- |
+| KeyOffer | 10 | Gateway an Melder im Notfallmodus: neuer Schlüssel, mit SHA-256 aus beiden MACs verschleiert |
+| KeyCommand | 11 | Befehl `4` Schlüssel vormerken, `5` Wechsel bestätigen. HMAC über Kopf und Nutzdaten, Nutzdaten XOR HMAC-Schlüsselstrom aus dem aktuellen Schlüssel |
 
 `tools/packet_tool.py` kodiert und prüft dieses Frame.

@@ -40,6 +40,9 @@ private:
   void handleImport();
   void handleWifi();
   void handleSecret();
+  void handleSecretGet();
+  void handleKeyStatus();
+  void handleKeyRollover();
   void handleReboot();
   void handleOta();
   void handleOtaUpload();

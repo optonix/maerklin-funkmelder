@@ -36,9 +36,10 @@ enum class PacketType : uint8_t {
   Probe = 6,
   AuthCommand = 7,
   Info = 8,  // short firmware tag in bytes 12..21
+  AdoptRequest = 9,
 };
 
-constexpr std::size_t kAirCapacity = 64;
+constexpr std::size_t kAirCapacity = 80;
 constexpr std::size_t kCommandFrameSize = 48;
 constexpr std::size_t kCommandMacLength = 16;
 constexpr uint8_t kCommandEnterConfig = 1;

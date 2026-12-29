@@ -21,8 +21,10 @@ und am Rechner ist es dieselbe Seite.
 - Firmware: installierte Gateway-Version, neueste GitHub-Release, Gateway-Update
   per Download oder lokaler `-ota.bin`. Knoten-Abbild einmal auf das Gateway
   legen, dann einen Melder oder alle veralteten nacheinander aktualisieren.
-- Einstellungen: WLAN, Schlüssel, Admin-Kennwort, Z21-IP und Clients,
-  Gateway-Update mit Balken, JSON-Sicherung, Neustart.
+- Einstellungen: WLAN, maskierter Schlüssel mit Anzeigen und Kopieren,
+  Schlüsselwechsel an alle Melder, Admin-Kennwort, Z21-IP und Clients,
+  JSON-Sicherung (vertraulich, enthält den Schlüssel), Neustart.
+  Steht noch der Standardschlüssel, erscheint ein Banner.
 
 Schreibaktionen fragen nach dem Kennwort aus der Ersteinrichtung. Die
 Schnittstelle steht in [api.md](api.md).

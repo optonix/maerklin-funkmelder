@@ -152,6 +152,22 @@ bool parseNodeConfig(const char* text, NodeConfig& out) {
         return false;
       }
       cfg.installation_id = id;
+    } else if (keyEquals(body, "pending_secret", &value)) {
+      copyText(cfg.pending_secret, sizeof(cfg.pending_secret), value);
+    } else if (keyEquals(body, "previous_secret", &value)) {
+      copyText(cfg.previous_secret, sizeof(cfg.previous_secret), value);
+    } else if (keyEquals(body, "prev_install_id", &value)) {
+      uint32_t id = 0;
+      if (!parseU32(value, id)) {
+        return false;
+      }
+      cfg.previous_installation_id = id;
+    } else if (keyEquals(body, "adopt_off_ms", &value)) {
+      uint32_t ms = 0;
+      if (!parseU32(value, ms) || ms < 500 || ms > 60000) {
+        return false;
+      }
+      cfg.adopt_off_ms = static_cast<uint16_t>(ms);
     }
   }
   out = cfg;
@@ -159,7 +175,7 @@ bool parseNodeConfig(const char* text, NodeConfig& out) {
 }
 
 bool writeNodeConfig(const NodeConfig& cfg, char* out, std::size_t cap) {
-  if (out == nullptr || cap < 64) {
+  if (out == nullptr || cap < 128) {
     return false;
   }
   char mac[18];
@@ -167,12 +183,15 @@ bool writeNodeConfig(const NodeConfig& cfg, char* out, std::size_t cap) {
   const int n = std::snprintf(
       out, cap,
       "name=%s\nchannels=%u\ngateway=%s\nwifi_channel=%u\ndebounce_ms=%u\nrelease_ms=%u\n"
-      "heartbeat_ms=%lu\nsample_ms=%lu\nrx_window_ms=%lu\nsecret=%s\ninstall_id=%lu\n",
+      "heartbeat_ms=%lu\nsample_ms=%lu\nrx_window_ms=%lu\nsecret=%s\ninstall_id=%lu\n"
+      "pending_secret=%s\nprevious_secret=%s\nprev_install_id=%lu\nadopt_off_ms=%u\n",
       cfg.name, cfg.channel_count, mac, cfg.wifi_channel, cfg.debounce_ms, cfg.release_delay_ms,
       static_cast<unsigned long>(cfg.heartbeat_ms),
       static_cast<unsigned long>(cfg.sample_period_ms),
       static_cast<unsigned long>(cfg.rx_window_ms), cfg.secret,
-      static_cast<unsigned long>(cfg.installation_id));
+      static_cast<unsigned long>(cfg.installation_id), cfg.pending_secret, cfg.previous_secret,
+      static_cast<unsigned long>(cfg.previous_installation_id),
+      static_cast<unsigned>(cfg.adopt_off_ms));
   return n > 0 && static_cast<std::size_t>(n) < cap;
 }
 
@@ -227,6 +246,10 @@ bool parseGatewayConfig(const char* text, GatewayConfig& out) {
       copyText(cfg.hostname, sizeof(cfg.hostname), value);
     } else if (keyEquals(body, "secret", &value)) {
       copyText(cfg.secret, sizeof(cfg.secret), value);
+    } else if (keyEquals(body, "previous_secret", &value)) {
+      copyText(cfg.previous_secret, sizeof(cfg.previous_secret), value);
+    } else if (keyEquals(body, "pending_secret", &value)) {
+      copyText(cfg.pending_secret, sizeof(cfg.pending_secret), value);
     }
   }
   out = cfg;
@@ -237,11 +260,12 @@ bool writeGatewayConfig(const GatewayConfig& cfg, char* out, std::size_t cap) {
   if (out == nullptr || cap < 64) {
     return false;
   }
-  const int n = std::snprintf(out, cap,
-                              "espnow_channel=%u\nwifi_fallback=%u\nwifi_ssid=%s\nwifi_psk=%s\n"
-                              "udp_port=%u\nhostname=%s\nsecret=%s\n",
-                              cfg.espnow_channel, cfg.wifi_fallback ? 1 : 0, cfg.wifi_ssid,
-                              cfg.wifi_psk, cfg.udp_port, cfg.hostname, cfg.secret);
+  const int n = std::snprintf(
+      out, cap,
+      "espnow_channel=%u\nwifi_fallback=%u\nwifi_ssid=%s\nwifi_psk=%s\n"
+      "udp_port=%u\nhostname=%s\nsecret=%s\nprevious_secret=%s\npending_secret=%s\n",
+      cfg.espnow_channel, cfg.wifi_fallback ? 1 : 0, cfg.wifi_ssid, cfg.wifi_psk, cfg.udp_port,
+      cfg.hostname, cfg.secret, cfg.previous_secret, cfg.pending_secret);
   return n > 0 && static_cast<std::size_t>(n) < cap;
 }
 

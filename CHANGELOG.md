@@ -1,5 +1,19 @@
 # Changelog
 
+## v0.3.0 — 2026-12-29
+
+### Added
+
+- **Eigener Installationsschlüssel:** Beim ersten Start ohne gespeicherten Schlüssel erzeugt das Gateway 16 Zeichen aus dem Hardware-Zufall. Anzeige in den Einstellungen maskiert, mit Anzeigen und Kopieren. Steht noch der Standard `funkmelder`, erscheint ein Banner „Eigenen Schlüssel erzeugen und an alle Melder verteilen“.
+- **Sicherung mit Schlüssel:** Export ist Version 2 und enthält den Schlüssel (vertraulich, Download nur nach Anmeldung). Import stellt nach Bestätigung Schlüssel und Zuordnung wieder her. Sicherungen der Version 1 bleiben lesbar.
+- **Schlüsselwechsel über Funk:** Zweiphasiger, mit dem aktuellen Schlüssel signierter Befehl. Der neue Schlüssel geht XOR-verknüpft mit einem HMAC-Schlüsselstrom. Melder merken vor, bestätigen und behalten den alten Schlüssel in einer Schonfrist. Oberfläche zeigt den Stand je Melder; ausgefallene Melder bekommen den Wechsel später. Erst möglich, wenn alle Melder v0.3.0 melden.
+- **Notfallmodus am Melder:** Fünf Netzzyklen mit 1–4 s Ein zählen in `/pcnt`. Danach 10 Minuten Adopt, aber nur wenn das alte Gateway mindestens 30 s fehlt und ein Gateway ein Lernfenster meldet. Anleitung: [docs/notfall-gateway.md](docs/notfall-gateway.md).
+- **Gemischte Flotten:** Protokollversion bleibt 1. Melder v0.2.x arbeiten mit einem Gateway v0.3.0 weiter, solange derselbe Schlüssel gilt, einschließlich OTA.
+
+### Notes
+
+- Die Ausschaltzeit kann der Melder nach Stromverlust nicht messen. Standardvorgabe 2 s; Hold-up des Kondensators auf der Anlage messen.
+
 ## v0.2.11 — 2026-12-29
 
 ### Fixed

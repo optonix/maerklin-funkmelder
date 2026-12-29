@@ -10,6 +10,7 @@ ADC_MODE(ADC_VCC);
 namespace {
 
 constexpr char kNodePath[] = "/node.cfg";
+constexpr char kPowerCyclePath[] = "/pcnt";
 
 funkmelder::CompensatingClock g_clock;
 funkmelder::GpioSampler g_inputs;
@@ -38,9 +39,10 @@ void setup() {
   g_store.begin();
   g_inputs.begin();
 
-  funkmelder::NodeConfig config = funkmelder::defaultNodeConfig();
+  static funkmelder::NodeConfig config;
+  config = funkmelder::defaultNodeConfig();
   std::snprintf(config.firmware, sizeof(config.firmware), "%s", FW_VERSION);
-  char text[400];
+  static char text[512];
   if (g_store.loadText(kNodePath, text, sizeof(text))) {
     funkmelder::NodeConfig parsed;
     if (funkmelder::parseNodeConfig(text, parsed)) {
@@ -55,7 +57,14 @@ void setup() {
 
   g_app = new funkmelder::NodeApplication(config, ownMac(), funkmelder::kContactGpios, g_clock,
                                           g_inputs, g_vcc, g_radio, g_power);
-  Serial.printf("node channels=%u esp-now channel=%u\n", config.channel_count, config.wifi_channel);
+  uint8_t boot_count = 0;
+  char count_text[8];
+  if (g_store.loadText(kPowerCyclePath, count_text, sizeof(count_text))) {
+    boot_count = static_cast<uint8_t>(atoi(count_text));
+  }
+  g_app->beginPowerCycle(boot_count);
+  Serial.printf("node channels=%u esp-now channel=%u boot_count=%u\n", config.channel_count,
+                config.wifi_channel, boot_count);
 }
 
 void loop() {
@@ -73,12 +82,23 @@ void loop() {
   }
   funkmelder::NodeConfig stored;
   if (g_app->takePersist(stored)) {
-    char text[400];
+    char text[512];
     if (funkmelder::writeNodeConfig(stored, text, sizeof(text))) {
       g_store.saveText(kNodePath, text);
     }
   }
   const funkmelder::NodeStep step = g_app->poll();
+  uint8_t boot_count = 0;
+  if (g_app->takePowerCyclePersist(boot_count)) {
+    char count_text[8];
+    std::snprintf(count_text, sizeof(count_text), "%u", boot_count);
+    g_store.saveText(kPowerCyclePath, count_text);
+  }
+  static bool adopt_logged = false;
+  if (g_app->adoptModeActive() && !adopt_logged) {
+    adopt_logged = true;
+    Serial.println("Notfallmodus aktiv (10 min)");
+  }
   if (step == funkmelder::NodeStep::Listening) {
     delay(2);
   }
