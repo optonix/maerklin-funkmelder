@@ -1,6 +1,7 @@
 #include <unity.h>
 
 #include "funkmelder/firmware_queue.hpp"
+#include "funkmelder/protocol.hpp"
 #include "funkmelder/status_api.hpp"
 
 #include <cstdio>
@@ -68,6 +69,53 @@ void test_update_command_sent_once_per_phase() {
                           static_cast<uint8_t>(queue.otaPhaseOf(mac)));
 }
 
+void test_enqueue_resets_stuck_updating_without_mid_flight() {
+  funkmelder::NodeRegistry registry;
+  funkmelder::MacAddress mac = macWith(7);
+  TEST_ASSERT_TRUE(registry.assign(mac, 1, 1, "N"));
+  funkmelder::FirmwareQueue queue;
+  queue.setImageReady(true);
+  queue.setTargetVersion("v0.2.8");
+  TEST_ASSERT_TRUE(queue.enqueue(mac, 1));
+  queue.poll(1, registry);
+  queue.noteCommandSent(mac, 5, true);
+  TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(funkmelder::NodeOtaPhase::AwaitingNode),
+                          static_cast<uint8_t>(queue.otaPhaseOf(mac)));
+  TEST_ASSERT_TRUE(queue.enqueue(mac, 100));
+  TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(funkmelder::NodeOtaPhase::WaitContact),
+                          static_cast<uint8_t>(queue.otaPhaseOf(mac)));
+  TEST_ASSERT_EQUAL_UINT16(0, queue.find(mac)->command_attempts);
+  TEST_ASSERT_TRUE(queue.wantsUpdate(mac));
+}
+
+void test_dev_reported_version_still_targets_update() {
+  funkmelder::NodeRegistry registry;
+  funkmelder::MacAddress mac = macWith(8);
+  TEST_ASSERT_TRUE(registry.assign(mac, 1, 1, "Old"));
+  std::snprintf(registry.findMutable(mac)->fw_version,
+                sizeof(registry.findMutable(mac)->fw_version), "dev");
+  funkmelder::FirmwareQueue queue;
+  queue.setImageReady(true);
+  queue.setTargetVersion("v0.2.8");
+  TEST_ASSERT_TRUE(queue.enqueue(mac, 10));
+  queue.poll(10, registry);
+  queue.noteNodeVersion(mac, "dev", 20);
+  TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(funkmelder::NodeUpdateState::Updating),
+                          static_cast<uint8_t>(queue.stateOf(mac)));
+  TEST_ASSERT_TRUE(queue.wantsUpdate(mac));
+}
+
+void test_encode_info_carries_firmware_label() {
+  funkmelder::MacAddress mac = macWith(4);
+  uint8_t raw[funkmelder::kFrameSize];
+  TEST_ASSERT_TRUE(funkmelder::encodeInfo(mac, 6, "v0.2.9", raw));
+  funkmelder::DecodedFrame frame;
+  TEST_ASSERT_TRUE(funkmelder::decodeFrame(raw, funkmelder::kFrameSize, frame));
+  TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(funkmelder::PacketType::Info),
+                          static_cast<uint8_t>(frame.type));
+  TEST_ASSERT_EQUAL_STRING("v0.2.9", frame.info_text);
+}
+
 void test_firmware_json_lists_update_status() {
   funkmelder::NodeRegistry registry;
   TEST_ASSERT_TRUE(registry.assign(macWith(3), 4, 1, "Hof"));
@@ -96,6 +144,9 @@ int runTests() {
   UNITY_BEGIN();
   RUN_TEST(test_queue_runs_one_node_at_a_time_and_times_out);
   RUN_TEST(test_update_command_sent_once_per_phase);
+  RUN_TEST(test_enqueue_resets_stuck_updating_without_mid_flight);
+  RUN_TEST(test_dev_reported_version_still_targets_update);
+  RUN_TEST(test_encode_info_carries_firmware_label);
   RUN_TEST(test_firmware_json_lists_update_status);
   return UNITY_END();
 }
