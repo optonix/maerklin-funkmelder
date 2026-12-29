@@ -142,6 +142,25 @@ void GatewayApplication::poll() {
   server_.expire(clock_.millis());
   registry_.setAutoLearn(learn_.enabled(clock_.millis()));
 
+  MacAddress prev_active{};
+  NodeOtaPhase prev_phase = NodeOtaPhase::None;
+  if (firmware_.activeMac(prev_active)) {
+    prev_phase = firmware_.otaPhaseOf(prev_active);
+  }
+  firmware_.poll(clock_.millis(), registry_);
+  MacAddress active_after{};
+  if (firmware_.activeMac(active_after) && log_ != nullptr) {
+    const NodeOtaPhase after_phase = firmware_.otaPhaseOf(active_after);
+    if (after_phase != prev_phase) {
+      const NodeUpdateSlot* slot = firmware_.find(active_after);
+      if (slot != nullptr) {
+        char line[160];
+        formatNodeOtaUiLine(registry_, *slot, clock_.millis(), line, sizeof(line));
+        logOtaPhase(log_, clock_, active_after, slot->ota_phase, line);
+      }
+    }
+  }
+
   for (;;) {
     std::size_t length = 0;
     MacAddress from{};
@@ -231,24 +250,6 @@ void GatewayApplication::poll() {
     udp_.sendTo(outbound.ipv4, outbound.port, outbound.data, outbound.length);
   }
   persist();
-  MacAddress prev_active{};
-  NodeOtaPhase prev_phase = NodeOtaPhase::None;
-  if (firmware_.activeMac(prev_active)) {
-    prev_phase = firmware_.otaPhaseOf(prev_active);
-  }
-  firmware_.poll(clock_.millis(), registry_);
-  MacAddress active_after{};
-  if (firmware_.activeMac(active_after) && log_ != nullptr) {
-    const NodeOtaPhase after_phase = firmware_.otaPhaseOf(active_after);
-    if (after_phase != prev_phase) {
-      const NodeUpdateSlot* slot = firmware_.find(active_after);
-      if (slot != nullptr) {
-        char line[160];
-        formatNodeOtaUiLine(registry_, *slot, clock_.millis(), line, sizeof(line));
-        logOtaPhase(log_, clock_, active_after, slot->ota_phase, line);
-      }
-    }
-  }
 }
 
 bool GatewayApplication::assignNode(const MacAddress& mac, uint16_t base_address,
@@ -425,6 +426,14 @@ bool GatewayApplication::replyToNode(const MacAddress& node, uint16_t sequence, 
                   firmware_.targetVersion());
     const bool cmd_sent = sendOrder(update, sequence, now_ms);
     firmware_.noteCommandSent(node, now_ms, cmd_sent);
+    if (cmd_sent && log_ != nullptr) {
+      const NodeUpdateSlot* slot = firmware_.find(node);
+      if (slot != nullptr) {
+        char line[160];
+        formatNodeOtaUiLine(registry_, *slot, now_ms, line, sizeof(line));
+        logOtaPhase(log_, clock_, node, slot->ota_phase, line);
+      }
+    }
     if (cmd_sent) {
       sent = true;
     }

@@ -1,6 +1,7 @@
 #include <unity.h>
 
 #include "funkmelder/gateway_application.hpp"
+#include "funkmelder/protocol.hpp"
 
 #include <cstdio>
 #include <cstring>
@@ -194,6 +195,55 @@ void test_manual_mapping_moves_bits() {
   TEST_ASSERT_EQUAL_UINT16(81, app.registry().find(mac)->base_address);
 }
 
+bool historyHasFirmwareUpdateCommand(const FakeRadio& radio, const funkmelder::MacAddress& node,
+                                     const char* secret) {
+  for (std::size_t i = 0; i < radio.history_.size(); ++i) {
+    if (!(radio.dests_[i] == node)) {
+      continue;
+    }
+    funkmelder::AuthCommand command;
+    if (!funkmelder::decodeAuthCommand(radio.history_[i].data(), radio.history_[i].size(), secret,
+                                     command)) {
+      continue;
+    }
+    if (command.command == funkmelder::kCommandUpdateFirmware && command.target == node) {
+      return true;
+    }
+  }
+  return false;
+}
+
+void test_heartbeat_delivers_firmware_update_same_poll() {
+  FakeClock clock;
+  FakeRadio radio;
+  FakeUdp udp;
+  funkmelder::GatewayConfig cfg = funkmelder::defaultGatewayConfig();
+  std::snprintf(cfg.secret, sizeof(cfg.secret), "anlage");
+  funkmelder::GatewayApplication app(cfg, clock, radio, udp, nullptr);
+  funkmelder::MacAddress node{};
+  node.bytes[5] = 0x51;
+  TEST_ASSERT_TRUE(app.assignNode(node, 10, 1, "nEA51"));
+  std::snprintf(app.registry().findMutable(node)->fw_version,
+                sizeof(app.registry().findMutable(node)->fw_version), "dev");
+  app.firmwareQueue().setImageReady(true);
+  app.firmwareQueue().setTargetVersion("v0.2.8");
+  TEST_ASSERT_TRUE(app.requestNodeUpdate(node));
+
+  funkmelder::DecodedFrame heartbeat;
+  heartbeat.type = funkmelder::PacketType::Heartbeat;
+  heartbeat.node_id = node;
+  heartbeat.wifi_channel = 6;
+  heartbeat.sequence = 4;
+  uint8_t raw[funkmelder::kFrameSize];
+  TEST_ASSERT_TRUE(funkmelder::encodeFrame(heartbeat, raw));
+  radio.inbox_.assign(raw, raw + sizeof(raw));
+  radio.from_ = node;
+  radio.history_.clear();
+  radio.dests_.clear();
+  app.poll();
+  TEST_ASSERT_TRUE(historyHasFirmwareUpdateCommand(radio, node, cfg.secret));
+}
+
 void test_probe_gets_unicast_beacon_and_adopt_keeps_candidate() {
   FakeClock clock;
   FakeRadio radio;
@@ -263,6 +313,7 @@ int runTests() {
   RUN_TEST(test_radio_occupancy_reaches_subscribed_client);
   RUN_TEST(test_registry_roundtrip_uses_store);
   RUN_TEST(test_manual_mapping_moves_bits);
+  RUN_TEST(test_heartbeat_delivers_firmware_update_same_poll);
   RUN_TEST(test_probe_gets_unicast_beacon_and_adopt_keeps_candidate);
   return UNITY_END();
 }

@@ -68,6 +68,39 @@ void FirmwareQueue::setPhase(NodeUpdateSlot& slot, NodeOtaPhase phase, uint32_t 
   slot.phase_ms = now_ms == 0 ? 1 : now_ms;
 }
 
+namespace {
+
+bool otaPhaseBlocksRequeue(NodeOtaPhase phase) {
+  return phase == NodeOtaPhase::ApOpen || phase == NodeOtaPhase::NodeConnected ||
+         phase == NodeOtaPhase::Downloading || phase == NodeOtaPhase::DownloadDone;
+}
+
+void recoverOrphanUpdatingSlots(NodeUpdateSlot* slots, bool& active, MacAddress& active_mac,
+                                uint32_t now_ms) {
+  for (std::size_t i = 0; i < kMaxNodes; ++i) {
+    NodeUpdateSlot& slot = slots[i];
+    if (slot.state != NodeUpdateState::Updating) {
+      continue;
+    }
+    if (active && active_mac == slot.mac) {
+      continue;
+    }
+    const uint32_t job_elapsed =
+        slot.started_ms == 0 || now_ms < slot.started_ms
+            ? 0
+            : static_cast<uint32_t>(now_ms - slot.started_ms);
+    if (job_elapsed < FirmwareQueue::kContactTimeoutMs) {
+      continue;
+    }
+    slot.state = NodeUpdateState::Error;
+    std::snprintf(slot.error, sizeof(slot.error), "Update unterbrochen");
+    slot.ota_phase = NodeOtaPhase::Failed;
+    slot.phase_ms = now_ms == 0 ? 1 : now_ms;
+  }
+}
+
+}  // namespace
+
 void FirmwareQueue::finishActive(const char* error_reason) {
   NodeUpdateSlot* slot = findSlot(active_mac_);
   if (slot != nullptr && error_reason != nullptr) {
@@ -87,8 +120,12 @@ bool FirmwareQueue::enqueue(const MacAddress& mac, uint32_t now_ms) {
   if (slot == nullptr) {
     return false;
   }
-  if (slot->state == NodeUpdateState::Updating) {
+  if (slot->state == NodeUpdateState::Updating && otaPhaseBlocksRequeue(slot->ota_phase)) {
     return true;
+  }
+  if (slot->state == NodeUpdateState::Updating && active_ && active_mac_ == mac) {
+    active_ = false;
+    active_mac_ = MacAddress{};
   }
   slot->state = NodeUpdateState::Queued;
   slot->started_ms = now_ms == 0 ? 1 : now_ms;
@@ -99,6 +136,7 @@ bool FirmwareQueue::enqueue(const MacAddress& mac, uint32_t now_ms) {
   slot->download_total = -1;
   slot->station_ip[0] = '\0';
   setPhase(*slot, NodeOtaPhase::Queued, now_ms);
+  startNext(now_ms);
   return true;
 }
 
@@ -145,6 +183,7 @@ void FirmwareQueue::startNext(uint32_t now_ms) {
 }
 
 bool FirmwareQueue::poll(uint32_t now_ms, const NodeRegistry& registry) {
+  recoverOrphanUpdatingSlots(slots_, active_, active_mac_, now_ms);
   if (active_) {
     NodeUpdateSlot* slot = findSlot(active_mac_);
     if (slot == nullptr) {

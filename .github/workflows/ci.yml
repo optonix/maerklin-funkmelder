@@ -19,6 +19,10 @@ jobs:
           restore-keys: pio-
       - name: Install PlatformIO
         run: pip install platformio
+      - name: Check embedded gateway UI is packed
+        run: |
+          python3 tools/pack_ui.py
+          git diff --exit-code firmware/gateway/src/ui_gz.hpp
       - name: Build node and gateway
         run: pio run -e node -e gateway_esp32dev -e gateway
       - name: Check project stack usage

@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.2.9 — 2026-12-29
+
+### Fixed
+
+- **Knoten-OTA (ältere Knoten-Firmware):** Die Firmware-Warteschlange startet jetzt vor der ESP-NOW-Verarbeitung, sodass ein eingereihtes Update im gleichen Poll-Zyklus wie der nächste Heartbeat den Befehl senden kann (zuvor blieb der Job oft in `Queued`, bis zum nächsten Zyklus).
+- **Hängende OTA-Jobs:** Erneutes „Diesen Knoten aktualisieren“ setzt einen steckengebliebenen Job zurück (außer während AP/Download). Verwaiste `Updating`-Slots ohne aktive Job-Zuordnung werden nach Kontakt-Timeout als Fehler markiert.
+- **Gateway-Web-UI:** Eingebettete `ui_gz.hpp` wird wieder aus `index.html` erzeugt und in CI gegen Abweichungen geprüft — der Firmware-Tab zeigt OTA-Phasen, Abbrechen und Erneut versuchen wie vorgesehen.
+- **Kompakt-Log:** Jeder erfolgreich gesendete Update-Befehl erzeugt eine Firmware-Logzeile mit Phase und Detailtext.
+
 ## v0.2.8 — 2026-12-29
 
 ### Fixed
