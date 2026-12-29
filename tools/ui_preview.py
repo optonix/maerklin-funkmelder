@@ -66,7 +66,19 @@ FIRMWARE = {
         {"mac": "AA:BB:CC:DD:EE:01", "name": "Ostausfahrt", "fw": "dev", "status": "update-available"},
         {"mac": "AA:BB:CC:DD:EE:02", "name": "Schatten 3", "fw": "v0.1.3", "status": "up-to-date"},
         {"mac": "AA:BB:CC:DD:EE:03", "name": "Weiche 12", "fw": "v0.1.2", "status": "queued"},
-        {"mac": "AA:BB:CC:DD:EE:04", "name": "Abstellgleis", "fw": "", "status": "unknown"},
+        {"mac": "AA:BB:CC:DD:EE:04", "name": "Abstellgleis", "fw": "", "status": "version-unknown"},
+        {
+            "mac": "84:F3:EB:99:EA:51",
+            "name": "nEA51",
+            "fw": "v0.3.1",
+            "status": "done",
+            "ota_phase": "success",
+            "ota_result": "success",
+            "finished_age_ms": 120000,
+            "duration_ms": 37000,
+            "result_version": "v0.3.1",
+            "ota_detail": "Aktualisiert auf v0.3.1 · Dauer 37s",
+        },
     ],
 }
 

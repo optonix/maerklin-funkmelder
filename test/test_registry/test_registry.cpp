@@ -105,6 +105,28 @@ void test_assignment_parser() {
   TEST_ASSERT_EQUAL_STRING("Gleis 1", form.name);
 }
 
+void test_firmware_version_persists_in_registry_v3() {
+  funkmelder::NodeRegistry registry;
+  funkmelder::MacAddress mac{};
+  mac.bytes[5] = 0x51;
+  TEST_ASSERT_TRUE(registry.assign(mac, 1, 2, "nEA51"));
+  TEST_ASSERT_TRUE(registry.setFirmwareVersion(mac, "v0.3.0"));
+  TEST_ASSERT_TRUE(registry.dirty());
+
+  uint8_t blob[funkmelder::kRegistryStoreBytes];
+  const std::size_t n = registry.serialize(blob, sizeof(blob));
+  TEST_ASSERT_TRUE(n > 2);
+
+  funkmelder::NodeRegistry restored;
+  TEST_ASSERT_TRUE(restored.deserialize(blob, n));
+  TEST_ASSERT_EQUAL_STRING("v0.3.0", restored.find(mac)->fw_version);
+  restored.clearDirty();
+  TEST_ASSERT_FALSE(restored.setFirmwareVersion(mac, "v0.3.0"));
+  TEST_ASSERT_FALSE(restored.dirty());
+  TEST_ASSERT_TRUE(restored.setFirmwareVersion(mac, "v0.3.1"));
+  TEST_ASSERT_TRUE(restored.dirty());
+}
+
 void test_resize_shrink_keeps_base_and_grow_moves_when_blocked() {
   funkmelder::NodeRegistry registry;
   funkmelder::MacAddress a{};
@@ -144,6 +166,7 @@ int runTests() {
   RUN_TEST(test_sequence_restart_is_not_counted_as_gap);
   RUN_TEST(test_duplicate_sequence_and_gap);
   RUN_TEST(test_manual_assign_rejects_overlap_and_persists);
+  RUN_TEST(test_firmware_version_persists_in_registry_v3);
   RUN_TEST(test_assignment_parser);
   RUN_TEST(test_resize_shrink_keeps_base_and_grow_moves_when_blocked);
   return UNITY_END();

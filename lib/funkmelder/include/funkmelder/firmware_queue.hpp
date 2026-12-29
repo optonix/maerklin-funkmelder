@@ -43,6 +43,9 @@ struct NodeUpdateSlot {
   int64_t download_bytes = -1;
   int64_t download_total = -1;
   bool ota_ap_open = false;
+  uint32_t finished_ms = 0;
+  uint32_t finished_duration_ms = 0;
+  char result_version[12]{};
 };
 
 // Sequential node firmware jobs. One radio/HTTP transfer at a time so a fleet
@@ -66,6 +69,7 @@ public:
   void setFleetCanary(bool enabled) { fleet_canary_ = enabled; }
   bool fleetCanary() const { return fleet_canary_; }
   const char* fleetStopReason() const { return fleet_stop_reason_; }
+  uint16_t lastFleetSkippedUnknown() const { return last_fleet_skipped_unknown_; }
   void clearFinished();
   bool cancel(const MacAddress& mac);
   bool retry(const MacAddress& mac, uint32_t now_ms);
@@ -109,6 +113,7 @@ private:
   bool fleet_canary_ = false;
   bool canary_done_ = false;
   char fleet_stop_reason_[64]{};
+  uint16_t last_fleet_skipped_unknown_ = 0;
   uint32_t canary_started_ms_ = 0;
   uint32_t canary_contact_ms_ = 0;
   void stopFleet(const char* reason);

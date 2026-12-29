@@ -51,6 +51,7 @@ void GatewayApplication::loadRegistry() {
       registry_.restoreFeedback(feedback_);
     }
   }
+  request_info_after_boot_ = true;
   resumeKeyRollover();
 }
 
@@ -186,12 +187,14 @@ void GatewayApplication::poll() {
       }
       NodeRecord* known = registry_.findMutable(frame.node_id);
       if (known != nullptr && frame.info_text[0] != '\0') {
-        char normalized[12];
-        normalizeFirmwareTag(frame.info_text, normalized, sizeof(normalized));
-        std::snprintf(known->fw_version, sizeof(known->fw_version), "%s", normalized);
         if (isBroadcastMac(from)) {
           known->link_broadcast = true;
         }
+        registry_.noteInfoSeenThisBoot(frame.node_id);
+        if (registry_.setFirmwareVersion(frame.node_id, frame.info_text)) {
+          persist();
+        }
+        known = registry_.findMutable(frame.node_id);
         firmware_.noteNodeVersion(frame.node_id, known->fw_version, clock_.millis());
         char line[48];
         std::snprintf(line, sizeof(line), "Firmware %s", known->fw_version);
@@ -637,6 +640,12 @@ bool GatewayApplication::replyToNode(const MacAddress& node, uint16_t sequence, 
   ack.node_id = node;
   ack.sequence = sequence;
   ack.wifi_channel = beacons_.channel();
+  const NodeRecord* rec = registry_.find(node);
+  if (rec != nullptr &&
+      (rec->fw_version[0] == '\0' ||
+       (request_info_after_boot_ && !rec->info_seen_this_boot))) {
+    ack.flags = kAckFlagInfoWanted;
+  }
   uint8_t bytes[kFrameSize];
   if (!encodeFrame(ack, bytes)) {
     return false;

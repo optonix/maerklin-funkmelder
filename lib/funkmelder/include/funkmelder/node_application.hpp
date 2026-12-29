@@ -81,6 +81,7 @@ private:
   uint32_t adopt_until_ms_ = 0;
   uint32_t adopt_started_ms_ = 0;
   uint32_t last_adopt_request_ms_ = 0;
+  uint32_t last_info_wanted_ms_ = 0;
   bool adopt_old_gw_logged_ = false;
   bool key_pending_flag_ = false;
   bool key_switched_flag_ = false;

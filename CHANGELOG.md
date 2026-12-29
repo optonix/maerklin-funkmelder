@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.3.1 — 2026-12-29
+
+### Added
+
+- **Firmware-Tab:** Button **Jetzt prüfen** lädt GitHub-Release manuell (kein automatisches Intervall). Klare Zustände für Gateway und Knoten-Abbild: **Aktuell**, **Neue Version vX verfügbar**, **GitHub nicht erreichbar**, **Noch nicht geprüft**, plus **zuletzt geprüft um HH:MM**.
+- **Gemeldete Knoten-Version:** Das Gateway speichert die letzte `fw_version` pro Melder in der Registry (nur bei Änderung). Nach Gateway-Neustart fordert ein **Info wanted**-Bit in der Ack (ältere Melder ignorieren) Melder ≥ v0.3.1 auf, ein Info zu senden (rate-limited). Flotten-OTA und **Alle veralteten** überspringen Melder ohne Version.
+
+### Fixed
+
+- **Knoten-OTA Abschlusszeile:** Erfolg und Fehler frieren Dauer und Zeitpunkt am Gateway ein (`finished_ms`, strukturierte JSON-Felder). Die UI zeigt **Aktualisiert auf vX um HH:MM, Dauer N s** ohne laufenden Sekundenzähler; nach 10 Minuten normale Karte.
+
 ## v0.3.0 — 2026-12-29
 
 ### Added

@@ -175,6 +175,7 @@ const hashes = { dash: "#/", learn: "#/lernen", map: "#/adressen", firmware: "#/
 const fromHash = { "": "dash", "#/": "dash", "#/lernen": "learn", "#/adressen": "map", "#/firmware": "firmware", "#/log": "log", "#/einstellungen": "settings" };
 const logModeLabels = { off: "Aus", compact: "Kompakt", verbose: "Ausführlich" };
 let releaseInfo = null;
+let releaseLastChecked = null;
 let firmwareInfo = null;
 let fwOta = null;
 let nodeOtaMemorial = {};
@@ -358,42 +359,45 @@ async function withButtonFeedback(btn, work) {
     }
   }
 }
+function nodeOtaMemorialActive(n) {
+  if (!n || (n.ota_result !== "success" && n.ota_result !== "error")) return false;
+  return (Number(n.finished_age_ms) || 0) <= OTA_MEMORIAL_MS;
+}
 function nodeFirmwareOtaLine(n, targetVer) {
-  const mac = n.mac;
-  const success = n.status === "done" || n.ota_phase === "success";
-  const error = n.status === "error" || n.ota_phase === "failed" || n.ota_phase === "error";
-  if (n.status === "updating" || n.status === "queued") delete nodeOtaMemorial[mac];
-  let m = nodeOtaMemorial[mac];
-  if (success && (!m || m.kind !== "success")) {
-    nodeOtaMemorial[mac] = {
-      kind: "success",
-      at: Date.now(),
-      version: (n.fw && n.fw !== "unbekannt") ? n.fw : (targetVer || "–"),
-      durationSec: Math.max(1, Math.round((Number(n.elapsed_ms) || 0) / 1000))
-    };
-    m = nodeOtaMemorial[mac];
+  if (n.ota_result === "success" || n.ota_result === "error") {
+    const age = Number(n.finished_age_ms) || 0;
+    if (age > OTA_MEMORIAL_MS) return statusLabel(n.status);
+    const finishedAt = Date.now() - age;
+    const dur = Math.max(1, Math.round((Number(n.duration_ms) || 0) / 1000));
+    if (n.ota_result === "success") {
+      const ver = n.result_version || (n.fw && n.fw !== "unbekannt" ? n.fw : "") || targetVer || "–";
+      return `Aktualisiert auf ${ver} um ${formatClockTime(finishedAt)}, Dauer ${dur} s` + nodeAirLabel(n);
+    }
+    const msg = n.error || "Fehler";
+    return `Fehler um ${formatClockTime(finishedAt)}: ${msg}, Dauer ${dur} s` + nodeAirLabel(n);
   }
-  if (error && (!m || m.kind !== "error")) {
-    nodeOtaMemorial[mac] = {
-      kind: "error",
-      at: Date.now(),
-      message: n.error || (n.ota_detail || "Fehler").replace(/^Fehler:\s*/i, ""),
-      durationSec: Math.round((Number(n.elapsed_ms) || 0) / 1000)
-    };
-    m = nodeOtaMemorial[mac];
-  }
-  if (m && Date.now() - m.at > OTA_MEMORIAL_MS) {
-    delete nodeOtaMemorial[mac];
-    m = null;
-  }
-  if (m && m.kind === "success") {
-    return `Aktualisiert auf ${m.version} um ${formatClockTime(m.at)}, Dauer ${m.durationSec} s`;
-  }
-  if (m && m.kind === "error") {
-    const dur = m.durationSec > 0 ? `, Dauer ${m.durationSec} s` : "";
-    return `Fehler um ${formatClockTime(m.at)}: ${m.message}${dur}`;
-  }
+  if (n.status === "updating" || n.status === "queued") delete nodeOtaMemorial[n.mac];
   return (n.ota_detail || statusLabel(n.status)) + nodeAirLabel(n);
+}
+function releaseCheckHint(latest, installed) {
+  if (!releaseLastChecked) return "Noch nicht geprüft";
+  if (releaseInfo && releaseInfo.error) return "GitHub nicht erreichbar";
+  if (!latest) return "Noch nicht geprüft";
+  if (versionNewer(latest, installed)) return `Neue Version ${latest} verfügbar`;
+  return "Aktuell";
+}
+function nodeImageReleaseHint(targetVer) {
+  if (!releaseLastChecked) return "Noch nicht geprüft";
+  if (releaseInfo && releaseInfo.error) return "GitHub nicht erreichbar";
+  const latest = releaseInfo && releaseInfo.tag_name ? releaseInfo.tag_name : "";
+  if (!latest) return "Noch nicht geprüft";
+  if (targetVer && targetVer !== "–" && latest === targetVer) return "Aktuell";
+  if (targetVer && targetVer !== "–" && versionNewer(latest, targetVer)) return `Neue Version ${latest} verfügbar`;
+  if (!targetVer || targetVer === "–") return `Neueste Version ${latest}`;
+  return "Aktuell";
+}
+function releaseCheckedSuffix() {
+  return releaseLastChecked ? ` · zuletzt geprüft um ${formatClockTime(releaseLastChecked)}` : "";
 }
 function fwKb(n) { return (n / 1024).toFixed(0); }
 function fwElapsedSec() {
@@ -1120,6 +1124,7 @@ function statusLabel(status) {
     done: "fertig",
     error: "Fehler",
     unknown: "unbekannt",
+    "version-unknown": "Version unbekannt",
     idle: "bereit"
   })[status] || status;
 }
@@ -1191,7 +1196,9 @@ function mountFirmwareShell() {
     <h2>Gateway</h2>
     <p>Installiert: <strong id="fw-gw-installed">–</strong> · Neueste Version: <strong id="fw-gw-latest">–</strong></p>
     <p class="muted" id="fw-gw-hint"></p>
+    <p class="muted" id="fw-gw-checked"></p>
     <div class="row">
+      <button id="fw-check-release" type="button">Jetzt prüfen</button>
       <button class="primary" id="gw-gh" type="button">Gateway von GitHub aktualisieren</button>
       <input id="gw-file" type="file" accept=".bin">
       <button id="gw-local" type="button">Lokale -ota.bin laden</button>
@@ -1201,6 +1208,7 @@ function mountFirmwareShell() {
     <h2>Knoten-Abbild</h2>
     <p class="muted">Das Gateway speichert die Knoten-Firmware und gibt sie nacheinander per WLAN-Zugangspunkt Funkmelder-OTA weiter. Passwort: funkmelder.</p>
     <p>Zielversion: <strong id="fw-target-version">–</strong> · Abbild <span id="fw-image-ready">–</span></p>
+    <p class="muted" id="fw-node-release-hint"></p>
     <p class="muted" id="fw-fleet-stop"></p>
     <div class="row">
       <button class="primary" id="node-gh" type="button">Knoten-Abbild von GitHub holen</button>
@@ -1258,10 +1266,11 @@ function syncFirmwareNodeCards(nodes, targetVer) {
     card.querySelector(".fw-node-mac").textContent = n.mac;
     card.querySelector(".fw-node-versions").textContent =
       `Installiert ${n.fw || "unbekannt"}${nodeAirLabel(n)} · Ziel ${targetVer || "–"}`;
-    const showOta = !["up-to-date", "update-available", "idle"].includes(n.status);
+    const memorial = nodeOtaMemorialActive(n);
+    const showOta = memorial || !["up-to-date", "update-available", "idle", "version-unknown"].includes(n.status);
     const statusEl = card.querySelector(".fw-node-status");
-    statusEl.style.display = showOta || nodeOtaMemorial[n.mac] ? "block" : "none";
-    if (showOta || nodeOtaMemorial[n.mac]) statusEl.textContent = nodeFirmwareOtaLine(n, targetVer);
+    statusEl.style.display = showOta ? "block" : "none";
+    if (showOta) statusEl.textContent = nodeFirmwareOtaLine(n, targetVer);
     else statusEl.textContent = statusLabel(n.status);
     const total = Number(n.total) || 0;
     const bytes = Number(n.bytes) || 0;
@@ -1275,7 +1284,10 @@ function syncFirmwareNodeCards(nodes, targetVer) {
     const upd = card.querySelector(".upd");
     if (retry) retry.style.display = n.status === "error" ? "inline-block" : "none";
     if (cancel) cancel.style.display = ["queued", "updating", "error"].includes(n.status) ? "inline-block" : "none";
-    if (upd) upd.disabled = n.status === "updating" || n.status === "queued";
+    if (upd) {
+      upd.disabled = n.status === "updating" || n.status === "queued" || n.status === "version-unknown";
+      upd.title = n.status === "version-unknown" ? "Firmware-Version zuerst abfragen (Gateway wartet auf Info vom Melder)." : "";
+    }
   });
 }
 function syncFirmwareView() {
@@ -1288,19 +1300,27 @@ function syncFirmwareView() {
   const elGw = $("#fw-gw-installed");
   if (elGw) elGw.textContent = gw || "–";
   const elLat = $("#fw-gw-latest");
-  if (elLat) elLat.textContent = latest || (releaseInfo && releaseInfo.error) || "wird geladen …";
+  if (elLat) elLat.textContent = releaseLastChecked ? (latest || "–") : "–";
   const elHint = $("#fw-gw-hint");
-  if (elHint) elHint.textContent = versionNewer(latest, gw)
-    ? "Ein Gateway-Update ist verfügbar."
-    : "Das Gateway ist auf dem bekannten Stand oder die Prüfung steht noch aus.";
+  if (elHint) elHint.textContent = releaseCheckHint(latest, gw);
+  const elChk = $("#fw-gw-checked");
+  if (elChk) elChk.textContent = releaseCheckedSuffix().replace(/^ · /, "");
+  const elNodeHint = $("#fw-node-release-hint");
+  if (elNodeHint) elNodeHint.textContent = nodeImageReleaseHint(targetVer) + releaseCheckedSuffix();
   const elTgt = $("#fw-target-version");
   if (elTgt) elTgt.textContent = targetVer;
   const elImg = $("#fw-image-ready");
   if (elImg) elImg.textContent = firmwareInfo && firmwareInfo.image_ready ? "bereit" : "fehlt";
   const elStop = $("#fw-fleet-stop");
-  if (elStop) elStop.textContent = firmwareInfo && firmwareInfo.fleet_stop
-    ? ("Flotten-Update gestoppt: " + firmwareInfo.fleet_stop)
-    : "Flotten-Update: zuerst ein Melder, danach 2 Minuten Heartbeats, dann die übrigen nacheinander.";
+  if (elStop) {
+    let fleet = firmwareInfo && firmwareInfo.fleet_stop
+      ? ("Flotten-Update gestoppt: " + firmwareInfo.fleet_stop)
+      : "Flotten-Update: zuerst ein Melder, danach 2 Minuten Heartbeats, dann die übrigen nacheinander.";
+    if (firmwareInfo && Number(firmwareInfo.fleet_skip_unknown) > 0) {
+      fleet += ` · ${firmwareInfo.fleet_skip_unknown} Melder ohne Versionsangabe übersprungen (Info wird angefordert).`;
+    }
+    elStop.textContent = fleet;
+  }
   syncFirmwareNodeCards(nodes, targetVer);
   applyNodeImageJobFromApi(firmwareInfo);
   if (firmwareOtaBusy()) syncFwOtaPanel();
@@ -1313,6 +1333,15 @@ async function onFirmwareDelegatedClick(ev) {
   const mac = btn.dataset.mac;
   const latest = releaseInfo && releaseInfo.tag_name ? releaseInfo.tag_name : "";
   const nodeAsset = n => n.startsWith("funkmelder-node-") && n.endsWith(".bin");
+  if (btn.id === "fw-check-release") {
+    try {
+      await withButtonFeedback(btn, async () => {
+        await loadRelease();
+        syncFirmwareView();
+      });
+    } catch (e) { toast(e.message); }
+    return;
+  }
   if (btn.id === "gw-gh") {
     try { await runGatewayGithubOta(btn); }
     catch (e) { applyFwOtaPhase({ phase: "error", error: e.message }); setFirmwareControlsDisabled(false); }
@@ -1432,9 +1461,11 @@ async function loadRelease() {
     const res = await fetch("https://api.github.com/repos/optonix/maerklin-funkmelder/releases/latest");
     if (!res.ok) throw new Error("GitHub nicht erreichbar");
     releaseInfo = await res.json();
+    delete releaseInfo.error;
   } catch (e) {
     releaseInfo = { error: e.message };
   }
+  releaseLastChecked = new Date();
 }
 async function loadFirmware() {
   try { firmwareInfo = await (await fetch("/api/firmware")).json(); }
@@ -1636,7 +1667,6 @@ function live() {
   }
 }
 if (window.__PREVIEW) { snap = window.__PREVIEW; firmwareInfo = window.__PREVIEW.firmwareStatus || { nodes: (snap.nodes || []).map(n => ({ mac: n.mac, name: n.name, fw: n.fw, status: "update-available" })), gateway_version: snap.firmware, board: snap.board || "esp32dev", target_version: "v0.1.3", image_ready: true }; paint(); }
-loadRelease();
 refresh();
 setupPollFallback();
 live();

@@ -1,6 +1,7 @@
 #include <unity.h>
 
 #include "funkmelder/node_application.hpp"
+#include "funkmelder/protocol.hpp"
 
 #include <cstdio>
 #include <cstring>
@@ -46,6 +47,7 @@ public:
     if (data != nullptr && funkmelder::decodeFrame(data, length, type_probe) &&
         type_probe.type == funkmelder::PacketType::Probe) {
       last_.assign(data, data + length);
+      history_.push_back(last_);
       ++sends_;
       ++probe_sends_;
       return true;
@@ -57,6 +59,7 @@ public:
       return false;
     }
     last_.assign(data, data + length);
+    history_.push_back(last_);
     ++sends_;
     funkmelder::DecodedFrame frame;
     if (funkmelder::decodeFrame(data, length, frame) &&
@@ -92,6 +95,7 @@ public:
   }
 
   std::vector<uint8_t> last_;
+  std::vector<std::vector<uint8_t>> history_;
   std::vector<uint8_t> inbox_;
   funkmelder::MacAddress from_{};
   funkmelder::MacAddress last_dest_{};
@@ -403,6 +407,61 @@ void test_signed_command_during_listen_opens_portal() {
   TEST_ASSERT_EQUAL_UINT32(funkmelder::kRemoteConfigWindowMs, env.app.configTimeoutMs());
 }
 
+bool historyHasInfoSince(const FakeRadio& radio, std::size_t from_index) {
+  for (std::size_t i = from_index; i < radio.history_.size(); ++i) {
+    funkmelder::DecodedFrame frame;
+    if (funkmelder::decodeFrame(radio.history_[i].data(), radio.history_[i].size(), frame) &&
+        frame.type == funkmelder::PacketType::Info) {
+      return true;
+    }
+  }
+  return false;
+}
+
+void test_info_wanted_ack_sends_info_on_v031() {
+  funkmelder::NodeConfig cfg = testConfig();
+  std::snprintf(cfg.firmware, sizeof(cfg.firmware), "v0.3.1");
+  Env env(cfg, selfMac());
+  TEST_ASSERT_TRUE(env.pump(120, 2));
+  TEST_ASSERT_TRUE(historyHasInfoSince(env.radio, 0));
+
+  funkmelder::DecodedFrame ack;
+  ack.type = funkmelder::PacketType::Ack;
+  ack.node_id = selfMac();
+  ack.sequence = 50;
+  ack.wifi_channel = cfg.wifi_channel;
+  ack.flags = funkmelder::kAckFlagInfoWanted;
+  uint8_t raw[funkmelder::kFrameSize];
+  TEST_ASSERT_TRUE(funkmelder::encodeFrame(ack, raw));
+  env.radio.inbox_.assign(raw, raw + sizeof(raw));
+  env.radio.from_ = cfg.gateway;
+  const std::size_t history_before = env.radio.history_.size();
+  TEST_ASSERT_TRUE(env.pump(120, env.radio.sends_ + 1));
+  TEST_ASSERT_TRUE(historyHasInfoSince(env.radio, history_before));
+}
+
+void test_info_wanted_ack_ignored_on_v030() {
+  funkmelder::NodeConfig cfg = testConfig();
+  std::snprintf(cfg.firmware, sizeof(cfg.firmware), "v0.3.0");
+  Env env(cfg, selfMac());
+  TEST_ASSERT_TRUE(env.pump(120, 2));
+  TEST_ASSERT_TRUE(historyHasInfoSince(env.radio, 0));
+
+  funkmelder::DecodedFrame ack;
+  ack.type = funkmelder::PacketType::Ack;
+  ack.node_id = selfMac();
+  ack.sequence = 50;
+  ack.wifi_channel = cfg.wifi_channel;
+  ack.flags = funkmelder::kAckFlagInfoWanted;
+  uint8_t raw[funkmelder::kFrameSize];
+  TEST_ASSERT_TRUE(funkmelder::encodeFrame(ack, raw));
+  env.radio.inbox_.assign(raw, raw + sizeof(raw));
+  env.radio.from_ = cfg.gateway;
+  const std::size_t history_before = env.radio.history_.size();
+  TEST_ASSERT_TRUE(env.pump(120, env.radio.sends_ + 1));
+  TEST_ASSERT_FALSE(historyHasInfoSince(env.radio, history_before));
+}
+
 int runTests() {
   UNITY_BEGIN();
   RUN_TEST(test_initial_report_then_occupy_and_release_delay);
@@ -414,6 +473,8 @@ int runTests() {
   RUN_TEST(test_broadcast_fallback_when_beacons_heard);
   RUN_TEST(test_failed_unicast_send_starts_channel_scan_probes);
   RUN_TEST(test_signed_command_during_listen_opens_portal);
+  RUN_TEST(test_info_wanted_ack_sends_info_on_v031);
+  RUN_TEST(test_info_wanted_ack_ignored_on_v030);
   return UNITY_END();
 }
 

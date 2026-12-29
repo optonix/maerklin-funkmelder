@@ -1,6 +1,7 @@
 #include "funkmelder/registry.hpp"
 
 #include "funkmelder/config.hpp"
+#include "funkmelder/firmware_version.hpp"
 
 #include <cstdio>
 #include <cstring>
@@ -8,9 +9,10 @@
 namespace funkmelder {
 namespace {
 
-constexpr uint8_t kStoreVersion = 2;
+constexpr uint8_t kStoreVersion = 3;
+constexpr std::size_t kRecordV2 = 70;
 constexpr std::size_t kRecordV1 = 38;
-static_assert(kRegistryRecordBytes == kRecordV1 + 32, "registry record layout");
+static_assert(kRegistryRecordBytes == kRecordV2 + 12, "registry record layout");
 
 void writeLe16(uint8_t* p, uint16_t value) {
   p[0] = static_cast<uint8_t>(value);
@@ -114,6 +116,28 @@ void NodeRegistry::noteSequenceRestartHint(const MacAddress& mac) {
   NodeRecord* node = findSlot(mac);
   if (node != nullptr) {
     node->sequence_restart_hint = true;
+  }
+}
+
+bool NodeRegistry::setFirmwareVersion(const MacAddress& mac, const char* version) {
+  NodeRecord* node = findSlot(mac);
+  if (node == nullptr || version == nullptr || version[0] == '\0') {
+    return false;
+  }
+  char normalized[12];
+  normalizeFirmwareTag(version, normalized, sizeof(normalized));
+  if (std::strncmp(node->fw_version, normalized, sizeof(node->fw_version)) == 0) {
+    return false;
+  }
+  std::snprintf(node->fw_version, sizeof(node->fw_version), "%s", normalized);
+  dirty_ = true;
+  return true;
+}
+
+void NodeRegistry::noteInfoSeenThisBoot(const MacAddress& mac) {
+  NodeRecord* node = findSlot(mac);
+  if (node != nullptr) {
+    node->info_seen_this_boot = true;
   }
 }
 
@@ -371,6 +395,7 @@ std::size_t NodeRegistry::serialize(uint8_t* out, std::size_t cap) const {
     out[offset + 36] = node.last_mask;
     out[offset + 37] = node.last_wifi_channel;
     std::memcpy(out + offset + 38, node.note, 32);
+    std::memcpy(out + offset + 70, node.fw_version, 12);
     offset += kRegistryRecordBytes;
   }
   return offset;
@@ -403,7 +428,8 @@ bool NodeRegistry::deserialize(const uint8_t* data, std::size_t length) {
   if (data == nullptr || length < 2 || (data[0] != 1 && data[0] != kStoreVersion)) {
     return false;
   }
-  const std::size_t record = data[0] == 1 ? kRecordV1 : kRegistryRecordBytes;
+  const std::size_t record = data[0] == 1 ? kRecordV1
+                           : (data[0] == 2 ? kRecordV2 : kRegistryRecordBytes);
   const uint8_t count = data[1];
   if (count > kMaxNodes || length < 2 + static_cast<std::size_t>(count) * record) {
     return false;
@@ -427,6 +453,10 @@ bool NodeRegistry::deserialize(const uint8_t* data, std::size_t length) {
     if (record > kRecordV1) {
       std::memcpy(node.note, p + 38, 32);
       node.note[31] = '\0';
+    }
+    if (record > kRecordV2) {
+      std::memcpy(node.fw_version, p + 70, 12);
+      node.fw_version[11] = '\0';
     }
     if (node.mac.isZero() || !validInputCount(node.channel_count) ||
         rangeOverlaps(nodes_, i, node.base_address, node.channel_count)) {

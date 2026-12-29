@@ -64,8 +64,16 @@ NodeUpdateSlot* FirmwareQueue::allocateSlot(const MacAddress& mac) {
 }
 
 void FirmwareQueue::setPhase(NodeUpdateSlot& slot, NodeOtaPhase phase, uint32_t now_ms) {
+  const uint32_t when = now_ms == 0 ? 1 : now_ms;
+  const bool terminal = phase == NodeOtaPhase::Success || phase == NodeOtaPhase::Failed;
+  if (terminal && slot.ota_phase != phase && slot.finished_ms == 0) {
+    slot.finished_ms = when;
+    if (slot.started_ms != 0 && when >= slot.started_ms) {
+      slot.finished_duration_ms = when - slot.started_ms;
+    }
+  }
   slot.ota_phase = phase;
-  slot.phase_ms = now_ms == 0 ? 1 : now_ms;
+  slot.phase_ms = when;
 }
 
 namespace {
@@ -158,10 +166,15 @@ std::size_t FirmwareQueue::enqueueOutdated(const NodeRegistry& registry, uint32_
   fleet_canary_ = true;
   canary_done_ = false;
   fleet_stop_reason_[0] = '\0';
+  last_fleet_skipped_unknown_ = 0;
   std::size_t added = 0;
   for (std::size_t i = 0; i < kMaxNodes; ++i) {
     const NodeRecord* node = registry.at(i);
     if (node == nullptr || !node->used) {
+      continue;
+    }
+    if (node->fw_version[0] == '\0') {
+      ++last_fleet_skipped_unknown_;
       continue;
     }
     if (firmwareVersionsMatch(node->fw_version, target_version_)) {
@@ -275,6 +288,8 @@ bool FirmwareQueue::poll(uint32_t now_ms, const NodeRegistry& registry) {
           stopFleet("Kanarienvogel ohne Heartbeat");
         } else if (static_cast<uint32_t>(now_ms - canary_started_ms_) >= kCanaryMs) {
           slot->state = NodeUpdateState::Done;
+          std::snprintf(slot->result_version, sizeof(slot->result_version), "%s",
+                        target_version_);
           setPhase(*slot, NodeOtaPhase::Success, now_ms);
           active_ = false;
           active_mac_ = MacAddress{};
@@ -472,6 +487,7 @@ void FirmwareQueue::noteNodeVersion(const MacAddress& mac, const char* version, 
   }
   slot->state = NodeUpdateState::Done;
   slot->error[0] = '\0';
+  std::snprintf(slot->result_version, sizeof(slot->result_version), "%s", target_version_);
   setPhase(*slot, NodeOtaPhase::Success, now_ms);
   if (active_ && active_mac_ == mac) {
     active_ = false;

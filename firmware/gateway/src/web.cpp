@@ -742,8 +742,10 @@ void StatusSite::handleFirmwareUpdate() {
   }
   if (server_.arg("all") == "1") {
     const std::size_t n = app_.requestFleetUpdate();
-    char body[48];
-    std::snprintf(body, sizeof(body), "{\"queued\":%u}", static_cast<unsigned>(n));
+    char body[96];
+    std::snprintf(body, sizeof(body),
+                  "{\"queued\":%u,\"fleet_skip_unknown\":%u}", static_cast<unsigned>(n),
+                  static_cast<unsigned>(app_.firmwareQueue().lastFleetSkippedUnknown()));
     sendJson(200, body);
     return;
   }

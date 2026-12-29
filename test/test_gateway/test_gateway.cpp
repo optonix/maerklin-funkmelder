@@ -251,6 +251,44 @@ void test_heartbeat_delivers_firmware_update_same_poll() {
   TEST_ASSERT_TRUE(historyHasFirmwareUpdateCommand(radio, node, cfg.secret));
 }
 
+void test_ack_sets_info_wanted_without_stored_version() {
+  FakeClock clock;
+  FakeRadio radio;
+  FakeUdp udp;
+  funkmelder::GatewayApplication app(funkmelder::defaultGatewayConfig(), clock, radio, udp, nullptr);
+  funkmelder::MacAddress node{};
+  node.bytes[5] = 0x51;
+  TEST_ASSERT_TRUE(app.assignNode(node, 1, 1, "nEA51"));
+  app.loadRegistry();
+
+  funkmelder::DecodedFrame heartbeat;
+  heartbeat.type = funkmelder::PacketType::Heartbeat;
+  heartbeat.node_id = node;
+  heartbeat.wifi_channel = 6;
+  heartbeat.sequence = 2;
+  uint8_t raw[funkmelder::kFrameSize];
+  TEST_ASSERT_TRUE(funkmelder::encodeFrame(heartbeat, raw));
+  radio.inbox_.assign(raw, raw + sizeof(raw));
+  radio.from_ = node;
+  radio.history_.clear();
+  radio.dests_.clear();
+  app.poll();
+
+  bool saw_ack = false;
+  for (std::size_t i = 0; i < radio.history_.size(); ++i) {
+    funkmelder::DecodedFrame decoded;
+    if (!funkmelder::decodeFrame(radio.history_[i].data(), radio.history_[i].size(), decoded)) {
+      continue;
+    }
+    if (decoded.type == funkmelder::PacketType::Ack && decoded.node_id == node) {
+      TEST_ASSERT_EQUAL_UINT8(funkmelder::kAckFlagInfoWanted, decoded.flags);
+      saw_ack = true;
+      break;
+    }
+  }
+  TEST_ASSERT_TRUE(saw_ack);
+}
+
 void test_probe_gets_unicast_beacon_and_adopt_keeps_candidate() {
   FakeClock clock;
   FakeRadio radio;
@@ -321,6 +359,7 @@ int runTests() {
   RUN_TEST(test_registry_roundtrip_uses_store);
   RUN_TEST(test_manual_mapping_moves_bits);
   RUN_TEST(test_heartbeat_delivers_firmware_update_same_poll);
+  RUN_TEST(test_ack_sets_info_wanted_without_stored_version);
   RUN_TEST(test_probe_gets_unicast_beacon_and_adopt_keeps_candidate);
   return UNITY_END();
 }

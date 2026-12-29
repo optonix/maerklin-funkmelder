@@ -110,14 +110,27 @@ std::size_t formatNodeOtaUiLine(const NodeRegistry& registry, const NodeUpdateSl
       return static_cast<std::size_t>(std::snprintf(
           out, cap, "Download fertig, Knoten startet neu · %lus",
           static_cast<unsigned long>(phase_elapsed)));
-    case NodeOtaPhase::Success:
+    case NodeOtaPhase::Success: {
+      const unsigned long dur =
+          slot.finished_duration_ms != 0
+              ? static_cast<unsigned long>(slot.finished_duration_ms / 1000u)
+              : static_cast<unsigned long>(elapsed);
+      if (slot.result_version[0] != '\0') {
+        return static_cast<std::size_t>(
+            std::snprintf(out, cap, "Aktualisiert auf %s · Dauer %lus", slot.result_version, dur));
+      }
       return static_cast<std::size_t>(
-          std::snprintf(out, cap, "Knoten meldet Zielversion · erfolgreich · %lus",
-                        static_cast<unsigned long>(elapsed)));
-    case NodeOtaPhase::Failed:
+          std::snprintf(out, cap, "Update erfolgreich · Dauer %lus", dur));
+    }
+    case NodeOtaPhase::Failed: {
+      const unsigned long dur =
+          slot.finished_duration_ms != 0
+              ? static_cast<unsigned long>(slot.finished_duration_ms / 1000u)
+              : static_cast<unsigned long>(elapsed);
       return static_cast<std::size_t>(std::snprintf(
-          out, cap, "Fehler: %s · %lus", slot.error[0] != '\0' ? slot.error : "unbekannt",
-          static_cast<unsigned long>(elapsed)));
+          out, cap, "Fehler: %s · Dauer %lus", slot.error[0] != '\0' ? slot.error : "unbekannt",
+          dur));
+    }
     default:
       return static_cast<std::size_t>(std::snprintf(out, cap, "Bereit"));
   }
@@ -128,12 +141,28 @@ bool appendNodeOtaJsonExtras(const NodeUpdateSlot& slot, uint32_t now_ms, char* 
   if (out == nullptr || used >= cap) {
     return false;
   }
+  const bool terminal =
+      slot.ota_phase == NodeOtaPhase::Success || slot.ota_phase == NodeOtaPhase::Failed;
   const uint32_t elapsed_ms =
       slot.started_ms == 0 || now_ms < slot.started_ms ? 0 : (now_ms - slot.started_ms);
-  char chunk[96];
-  const int n0 = std::snprintf(chunk, sizeof(chunk), ",\"ota_phase\":\"%s\",\"elapsed_ms\":%lu",
-                               nodeOtaPhaseName(slot.ota_phase),
-                               static_cast<unsigned long>(elapsed_ms));
+  char chunk[160];
+  int n0 = 0;
+  if (terminal && slot.finished_ms != 0) {
+    const uint32_t finished_age =
+        now_ms < slot.finished_ms ? 0 : static_cast<uint32_t>(now_ms - slot.finished_ms);
+    const uint32_t duration =
+        slot.finished_duration_ms != 0 ? slot.finished_duration_ms : elapsed_ms;
+    const char* result = slot.ota_phase == NodeOtaPhase::Success ? "success" : "error";
+    n0 = std::snprintf(
+        chunk, sizeof(chunk),
+        ",\"ota_phase\":\"%s\",\"ota_result\":\"%s\",\"finished_age_ms\":%lu,\"duration_ms\":%lu",
+        nodeOtaPhaseName(slot.ota_phase), result, static_cast<unsigned long>(finished_age),
+        static_cast<unsigned long>(duration));
+  } else {
+    n0 = std::snprintf(chunk, sizeof(chunk), ",\"ota_phase\":\"%s\",\"elapsed_ms\":%lu",
+                       nodeOtaPhaseName(slot.ota_phase),
+                       static_cast<unsigned long>(elapsed_ms));
+  }
   if (n0 < 0 || static_cast<std::size_t>(n0) >= sizeof(chunk)) {
     return false;
   }
@@ -143,6 +172,16 @@ bool appendNodeOtaJsonExtras(const NodeUpdateSlot& slot, uint32_t now_ms, char* 
   std::memcpy(out + used, chunk, static_cast<std::size_t>(n0));
   used += static_cast<std::size_t>(n0);
   out[used] = '\0';
+  if (terminal && slot.ota_phase == NodeOtaPhase::Success && slot.result_version[0] != '\0') {
+    n0 = std::snprintf(chunk, sizeof(chunk), ",\"result_version\":\"%s\"", slot.result_version);
+    if (n0 < 0 || static_cast<std::size_t>(n0) >= sizeof(chunk) ||
+        used + static_cast<std::size_t>(n0) >= cap) {
+      return false;
+    }
+    std::memcpy(out + used, chunk, static_cast<std::size_t>(n0));
+    used += static_cast<std::size_t>(n0);
+    out[used] = '\0';
+  }
   int n = 0;
   if (slot.ota_phase == NodeOtaPhase::Downloading && slot.download_total > 0 &&
       slot.download_bytes >= 0) {

@@ -131,6 +131,7 @@ private:
   // 2 + 160 * 70 = 11202 bytes. Keep this off the Arduino loopTask stack
   // (8 KB on ESP32); GatewayApplication itself is heap-allocated.
   uint8_t registry_blob_[kRegistryStoreBytes]{};
+  bool request_info_after_boot_ = true;
 
   bool replyToNode(const MacAddress& node, uint16_t sequence, uint32_t now_ms);
   void rememberCandidate(const MacAddress& mac, int8_t rssi, uint8_t channel, uint32_t now_ms);

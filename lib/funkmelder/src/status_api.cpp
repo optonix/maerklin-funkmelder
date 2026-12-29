@@ -633,8 +633,10 @@ std::size_t writeFirmwareJson(const NodeRegistry& registry, const FirmwareQueue&
     const NodeUpdateState state = queue.stateOf(node->mac);
     const char* status = nodeUpdateStateName(state);
     if (state == NodeUpdateState::Idle) {
-      if (fields.target_version[0] != '\0' && fw_norm[0] != '\0' &&
-          firmwareVersionsMatch(fw_norm, fields.target_version)) {
+      if (fw_norm[0] == '\0') {
+        status = "version-unknown";
+      } else if (fields.target_version[0] != '\0' &&
+                 firmwareVersionsMatch(fw_norm, fields.target_version)) {
         status = "up-to-date";
       } else if (fields.target_version[0] != '\0') {
         status = "update-available";
@@ -680,10 +682,15 @@ std::size_t writeFirmwareJson(const NodeRegistry& registry, const FirmwareQueue&
       return 0;
     }
   }
-  if (!appendRaw(out, cap, used, ",\"fleet_stop\":") ||
-      !appendRaw(out, cap, used, "\"") ||
+  if (!appendRaw(out, cap, used, ",\"fleet_stop\":\"") ||
       !appendEscaped(out, cap, used, queue.fleetStopReason()) ||
-      !appendRaw(out, cap, used, "\"")) {
+      !appendRaw(out, cap, used, "\",\"fleet_skip_unknown\":")) {
+    return 0;
+  }
+  char skip_buf[8];
+  const int skip_n = std::snprintf(skip_buf, sizeof(skip_buf), "%u",
+                                   static_cast<unsigned>(queue.lastFleetSkippedUnknown()));
+  if (!snprintfFits(skip_n, sizeof(skip_buf)) || !appendRaw(out, cap, used, skip_buf)) {
     return 0;
   }
   if (!appendRaw(out, cap, used, "}")) {

@@ -16,7 +16,7 @@ namespace funkmelder {
 // 4       6     node id (STA MAC)
 // 10      2     sequence
 // 12      1     channel_count (1..4; 0 on beacon/ack/probe)
-// 13      1     flags (reserved, send 0)
+// 13      1     flags (Ack: bit0 = info wanted; older nodes ignore)
 // 14      1     occupied_mask (bit0 = K1, 1 = occupied)
 // 15      1     wifi_channel
 // 16      2     vcc_mv
@@ -49,6 +49,7 @@ constexpr uint8_t kCommandUpdateFirmware = 3;
 // signs a second copy of each command with this key so discovery-only nodes
 // can still accept remote config and fleet OTA.
 constexpr char kDefaultCommandSecret[] = "funkmelder";
+constexpr uint8_t kAckFlagInfoWanted = 0x01;
 
 struct AuthCommand {
   MacAddress target{};

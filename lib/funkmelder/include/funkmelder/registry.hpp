@@ -10,7 +10,7 @@
 namespace funkmelder {
 
 constexpr std::size_t kMaxNodes = 160;
-constexpr std::size_t kRegistryRecordBytes = 70;
+constexpr std::size_t kRegistryRecordBytes = 82;
 constexpr std::size_t kRegistryStoreBytes = 2 + kMaxNodes * kRegistryRecordBytes;
 
 struct NodeRecord {
@@ -36,6 +36,7 @@ struct NodeRecord {
   uint32_t gap_hour_epoch_ms = 0;
   bool sequence_restart_hint = false;
   uint16_t vcc_mv = 0;
+  bool info_seen_this_boot = false;  // runtime: Info received since gateway boot
 };
 
 struct ApplyResult {
@@ -78,6 +79,9 @@ public:
   const NodeRecord* find(const MacAddress& mac) const;
   NodeRecord* findMutable(const MacAddress& mac);
   void noteSequenceRestartHint(const MacAddress& mac);
+  // Persists only when the normalized tag changes.
+  bool setFirmwareVersion(const MacAddress& mac, const char* version);
+  void noteInfoSeenThisBoot(const MacAddress& mac);
   uint16_t gapCountHour(const NodeRecord& node, uint32_t now_ms) const;
   const NodeRecord* at(std::size_t index) const {
     return index < kMaxNodes ? &nodes_[index] : nullptr;

@@ -86,7 +86,7 @@ Zusätzliche Typen im selben 24-Byte-Rahmen:
 | Typ | Wert | Richtung | Bedeutung |
 | --- | --- | --- | --- |
 | Beacon | 4 | Gateway, Broadcast oder Unicast | Kanal in `wifi_channel`, Absender-MAC des Gateways, `uptime_ms` ist die Installationskennung (nicht die Laufzeit) |
-| Ack | 5 | Gateway an Knoten | `sequence` wiederholt die Anfrage, `node_id` ist der Knoten, `wifi_channel` der Routerkanal |
+| Ack | 5 | Gateway an Knoten | `sequence` wiederholt die Anfrage, `node_id` ist der Knoten, `wifi_channel` der Routerkanal; `flags` Bit0 (**Info wanted**) ab Gateway v0.3.1: Melder ≥ v0.3.1 senden ein Info (ältere Firmware ignoriert das Bit) |
 | Probe | 6 | Knoten, Broadcast | Kanalsuche. Das Gateway antwortet mit einem Unicast-Beacon |
 | AdoptRequest | 9 | Knoten, Broadcast | Notfallübernahme. Nur während **Notfall-Übernahme starten** beantwortet |
 

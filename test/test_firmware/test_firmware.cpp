@@ -1,6 +1,7 @@
 #include <unity.h>
 
 #include "funkmelder/firmware_queue.hpp"
+#include "funkmelder/node_ota_status.hpp"
 #include "funkmelder/protocol.hpp"
 #include "funkmelder/live_event.hpp"
 #include "funkmelder/status_api.hpp"
@@ -193,6 +194,39 @@ void test_node_image_job_json_fragment() {
   TEST_ASSERT_NOT_NULL(std::strstr(json, "\"phase\":\"checking\""));
 }
 
+void test_enqueue_outdated_skips_unknown_version() {
+  funkmelder::NodeRegistry registry;
+  TEST_ASSERT_TRUE(registry.assign(macWith(1), 1, 1, "Known"));
+  TEST_ASSERT_TRUE(registry.assign(macWith(2), 2, 1, "Old"));
+  std::snprintf(registry.findMutable(macWith(2))->fw_version,
+                sizeof(registry.findMutable(macWith(2))->fw_version), "v0.1.2");
+
+  funkmelder::FirmwareQueue queue;
+  queue.setImageReady(true);
+  queue.setTargetVersion("v0.3.1");
+  TEST_ASSERT_EQUAL_UINT(1, queue.enqueueOutdated(registry, 1));
+  TEST_ASSERT_EQUAL_UINT16(1, queue.lastFleetSkippedUnknown());
+}
+
+void test_success_ota_ui_line_does_not_grow_with_time() {
+  funkmelder::NodeRegistry registry;
+  TEST_ASSERT_TRUE(registry.assign(macWith(1), 1, 1, "N"));
+  funkmelder::NodeUpdateSlot slot;
+  slot.mac = macWith(1);
+  slot.started_ms = 1000;
+  slot.state = funkmelder::NodeUpdateState::Done;
+  slot.ota_phase = funkmelder::NodeOtaPhase::Success;
+  slot.finished_ms = 50000;
+  slot.finished_duration_ms = 49000;
+  std::snprintf(slot.result_version, sizeof(slot.result_version), "v0.3.1");
+
+  char early[160];
+  char late[160];
+  TEST_ASSERT_GREATER_THAN(0, funkmelder::formatNodeOtaUiLine(registry, slot, 60000, early, sizeof(early)));
+  TEST_ASSERT_GREATER_THAN(0, funkmelder::formatNodeOtaUiLine(registry, slot, 600000, late, sizeof(late)));
+  TEST_ASSERT_EQUAL_STRING(early, late);
+}
+
 void test_firmware_json_lists_update_status() {
   funkmelder::NodeRegistry registry;
   TEST_ASSERT_TRUE(registry.assign(macWith(3), 4, 1, "Hof"));
@@ -228,6 +262,8 @@ int runTests() {
   RUN_TEST(test_encode_info_carries_firmware_label);
   RUN_TEST(test_live_event_json);
   RUN_TEST(test_node_image_job_json_fragment);
+  RUN_TEST(test_enqueue_outdated_skips_unknown_version);
+  RUN_TEST(test_success_ota_ui_line_does_not_grow_with_time);
   RUN_TEST(test_firmware_json_lists_update_status);
   return UNITY_END();
 }

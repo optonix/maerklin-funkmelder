@@ -326,6 +326,15 @@ void NodeApplication::handleAir(const uint8_t* data, std::size_t length, uint32_
   }
   if (frame.type == PacketType::Ack && frame.node_id == self_) {
     channel_.noteAck(frame.sequence, frame.wifi_channel, now_ms);
+    if ((frame.flags & kAckFlagInfoWanted) != 0 &&
+        firmwareVersionAtLeast(config_.firmware, 0, 3, 1)) {
+      constexpr uint32_t kInfoWantedMinMs = 30000;
+      if (last_info_wanted_ms_ == 0 ||
+          static_cast<uint32_t>(now_ms - last_info_wanted_ms_) >= kInfoWantedMinMs) {
+        info_pending_ = true;
+        last_info_wanted_ms_ = now_ms;
+      }
+    }
   } else if (frame.type == PacketType::Beacon) {
     maybeAdoptFromBeacon(frame, now_ms);
     if (acceptBeaconFrame(frame, now_ms)) {
