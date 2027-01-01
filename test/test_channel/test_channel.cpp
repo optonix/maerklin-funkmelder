@@ -79,6 +79,21 @@ void test_scan_order_then_backoff_grows() {
   TEST_ASSERT_TRUE(again.send_probe);
 }
 
+void test_learn_window_millis_wrap_does_not_underflow() {
+  funkmelder::LearnGate gate;
+  const uint32_t start = 0xFFFFF000u;
+  gate.start(start, 600000);
+  TEST_ASSERT_TRUE(gate.enabled(start));
+  TEST_ASSERT_EQUAL_UINT32(600000, gate.remainingMs(start));
+  const uint32_t later = start + 1000u;
+  TEST_ASSERT_TRUE(gate.enabled(later));
+  TEST_ASSERT_EQUAL_UINT32(599000, gate.remainingMs(later));
+  TEST_ASSERT_TRUE(gate.remainingMs(later) < 600000);
+  const uint32_t end = start + 600000u;
+  TEST_ASSERT_FALSE(gate.enabled(end));
+  TEST_ASSERT_EQUAL_UINT32(0, gate.remainingMs(end));
+}
+
 void test_router_channel_change_marks_beacon_due() {
   funkmelder::BeaconScheduler beacons(2000);
   TEST_ASSERT_TRUE(beacons.due(0));
@@ -93,9 +108,16 @@ void test_learn_window_and_beacon_acceptance() {
   funkmelder::LearnGate gate;
   gate.start(1000);
   TEST_ASSERT_TRUE(gate.enabled(1000));
+  TEST_ASSERT_EQUAL_UINT32(funkmelder::LearnGate::kDefaultOpenMs, gate.remainingMs(1000));
+  TEST_ASSERT_EQUAL_UINT32(funkmelder::LearnGate::kDefaultOpenMs - 1000, gate.remainingMs(2000));
   TEST_ASSERT_FALSE(gate.enabled(1000 + funkmelder::LearnGate::kDefaultOpenMs));
+  TEST_ASSERT_EQUAL_UINT32(0, gate.remainingMs(1000 + funkmelder::LearnGate::kDefaultOpenMs));
   gate.force(true);
   TEST_ASSERT_TRUE(gate.enabled(1000 + funkmelder::LearnGate::kDefaultOpenMs));
+  TEST_ASSERT_TRUE(gate.remainingMs(1000) != 0xffffffffu);
+  gate.start(5000);
+  TEST_ASSERT_TRUE(gate.enabled(5000));
+  TEST_ASSERT_FALSE(gate.enabled(5000 + funkmelder::LearnGate::kDefaultOpenMs));
   gate.force(false);
   TEST_ASSERT_FALSE(gate.enabled(1000));
 
@@ -118,6 +140,7 @@ int runTests() {
   RUN_TEST(test_scan_order_then_backoff_grows);
   RUN_TEST(test_router_channel_change_marks_beacon_due);
   RUN_TEST(test_learn_window_and_beacon_acceptance);
+  RUN_TEST(test_learn_window_millis_wrap_does_not_underflow);
   return UNITY_END();
 }
 

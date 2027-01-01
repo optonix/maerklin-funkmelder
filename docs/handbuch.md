@@ -1,6 +1,6 @@
 # Funkmelder-Handbuch
 
-Stand: Firmware **v0.4.0**. Dieses Handbuch beschreibt den Betrieb. Die
+Stand: Firmware **v0.4.1**. Dieses Handbuch beschreibt den Betrieb. Die
 [Invarianten](invarianten.md) bleiben die festen Betriebsregeln, die
 [HTTP-Schnittstelle](api.md) die technische API.
 
@@ -352,8 +352,22 @@ Detailseite eines Melders.
 
 ### Übersicht
 
-Karten mit Name, Ort, Lampen je Eingang, **RSSI in dBm** (letztes ESP-NOW-Paket),
-Spannung, Firmware, Alter und Gesundheit. Das Suchfeld filtert sofort.
+Karten mit Name, Ort, Lampen je Eingang, **Online** / **Verzögert** / **Offline**,
+„zuletzt gesehen vor …“, **RSSI in dBm**, Spannung, Firmware, Maske und **raw**.
+Oben steht, wie viele Melder online sind, zum Beispiel „4 von 4 Meldern online“.
+Das Suchfeld filtert sofort. Die Seite aktualisiert Alter und Online-Stand laufend.
+
+**Online** heißt: die letzte Meldung ist jünger als etwa 65 s (rund das Doppelte
+des Heartbeats von 30 s). **Verzögert** gilt bis etwa 130 s, danach **Offline**.
+Grün steht nur für Online. Ein gestrichelter Rand markiert Melder, die in den
+letzten 10 Minuten übernommen wurden.
+
+**raw** ist der ungefilterte Pin-Pegel (Bit 0 = K1, 1 = Pin LOW = belegt).
+Weicht raw von der Maske ab, läuft gerade die Entprellung oder die
+Abfallverzögerung von 1,5 s. Bleibt die Maske belegt und raw frei, hängt der
+Firmware-Zustand. Bleiben beide belegt, liegt der Eingang wirklich LOW.
+Melder vor v0.4.1 senden kein raw; dann steht „raw unbekannt“.
+Fehlen RSSI, Spannung oder Firmware noch, steht **unbekannt**.
 
 **Lücken** sind fehlende Sequenznummern in einem rollierenden Fenster von
 **einer Stunde** (`gaps`, sechs Abschnitte à 10 Minuten). `gaps_total` auf der
@@ -384,8 +398,9 @@ sofort und erneut auf den nächsten Heartbeat geschickt, höchstens 3 Minuten.
 ### Lernen
 
 Countdown der ersten 10 Minuten, **Einschalten** / **Ausschalten**, Kandidaten
-mit RSSI und **Übernehmen**. Frisch übernommene Melder bleiben 10 Minuten
-markiert.
+mit RSSI und **Übernehmen**. **Einschalten** öffnet das Fenster erneut für
+10 Minuten; danach endet das Lernen von selbst. Frisch übernommene Melder
+bleiben 10 Minuten mit einem gestrichelten Rand markiert.
 
 **Notfall-Übernahme starten** ist ein separates 10-Minuten-Fenster. Nur darin
 dürfen Melder im Notfallmodus dieses Gateway annehmen. Das normale Lernen tut
@@ -491,7 +506,9 @@ liegen, solange der Schreibvorgang nicht abgeschlossen wurde.
 v0.4.0 wechselt den ESP32-Core (Arduino-ESP32 3.3.12), nicht die
 Partitionstabelle. Ein OTA von v0.3.1 schreibt nur den App-Slot. Beide
 v0.4.0-OTA-Images passen in `0x140000` (1 310 720 Byte): DevKitC mit 70 976 Byte
-Luft, WT32-ETH01 mit 35 936 Byte. Ein Wechsel der Partitionstabelle wäre ohne
+Luft, WT32-ETH01 mit 35 936 Byte. Der Stand v0.4.1 in diesem Baum passt
+ebenfalls: DevKitC 1 241 152 Byte (69 568 Byte Luft), WT32-ETH01 1 276 176 Byte
+(34 544 Byte Luft), Melder 393 888 Byte. Ein Wechsel der Partitionstabelle wäre ohne
 Kabel-Flash nicht möglich.
 
 Ein Rücksprung per OTA auf ein älteres App-Image ist kein unterstützter Weg:
@@ -638,6 +655,7 @@ ist, sendet das Gateway beide Installationskennungen.
 | AdoptRequest | 9 | Melder im Notfallmodus |
 | KeyOffer | 10 | 72 Byte, neuer Schlüssel, mit SHA-256 aus beiden MACs verschleiert |
 | KeyCommand | 11 | 72 Byte, Befehle 4 vormerken, 5 bestätigen, 6 zurücksetzen |
+| Status | 12 | Melder ab v0.4.1, gleiche 24 Byte. Byte 14 ist der Rohpegel, Byte 16 der Belegen-Zähler, Byte 18 der Frei-Zähler. Ältere Gateways verwerfen den Typ. |
 
 **Normalbetrieb ist Broadcast plus Ack der Anwendung.** Der Build setzt
 `FUNKMELDER_NODE_BROADCAST_DEFAULT`. Occupancy, Heartbeat und Info gehen an

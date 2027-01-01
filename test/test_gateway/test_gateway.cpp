@@ -1,5 +1,6 @@
 #include <unity.h>
 
+#include "funkmelder/channel_agent.hpp"
 #include "funkmelder/gateway_application.hpp"
 #include "funkmelder/live_event.hpp"
 #include "funkmelder/protocol.hpp"
@@ -385,6 +386,69 @@ void test_probe_gets_unicast_beacon_and_adopt_keeps_candidate() {
   TEST_ASSERT_EQUAL_UINT(0, app.candidates(seen, 4));
 }
 
+void test_status_frame_stores_raw_without_changing_mask() {
+  FakeClock clock;
+  FakeRadio radio;
+  FakeUdp udp;
+  funkmelder::GatewayConfig cfg = funkmelder::defaultGatewayConfig();
+  funkmelder::GatewayApplication app(cfg, clock, radio, udp, nullptr);
+  app.observeChannel(1, clock.now_);
+  app.startLearnWindow(clock.now_);
+
+  funkmelder::MacAddress node{};
+  node.bytes[5] = 0x3C;
+  funkmelder::DecodedFrame occupancy;
+  occupancy.type = funkmelder::PacketType::Occupancy;
+  occupancy.node_id = node;
+  occupancy.sequence = 1;
+  occupancy.channel_count = 1;
+  occupancy.occupied_mask = 0x01;
+  occupancy.wifi_channel = 1;
+  occupancy.vcc_mv = 3200;
+  uint8_t raw[funkmelder::kFrameSize];
+  TEST_ASSERT_TRUE(funkmelder::encodeFrame(occupancy, raw));
+  radio.inbox_.assign(raw, raw + sizeof(raw));
+  radio.from_ = node;
+  radio.rssi_ = -55;
+  app.poll();
+
+  const funkmelder::NodeRecord* stored = app.registry().find(node);
+  TEST_ASSERT_NOT_NULL(stored);
+  TEST_ASSERT_EQUAL_UINT8(0x01, stored->last_mask);
+  TEST_ASSERT_FALSE(stored->raw_valid);
+
+  TEST_ASSERT_TRUE(funkmelder::encodeStatus(node, 1, 1, 0x00, 1, 2, 1, raw));
+  radio.inbox_.assign(raw, raw + sizeof(raw));
+  radio.from_ = node;
+  radio.rssi_ = -54;
+  clock.now_ += 20;
+  app.poll();
+
+  stored = app.registry().find(node);
+  TEST_ASSERT_NOT_NULL(stored);
+  TEST_ASSERT_EQUAL_UINT8(0x01, stored->last_mask);
+  TEST_ASSERT_TRUE(stored->raw_valid);
+  TEST_ASSERT_EQUAL_UINT8(0x00, stored->raw_mask);
+  TEST_ASSERT_EQUAL_UINT16(2, stored->occupy_count);
+  TEST_ASSERT_EQUAL_UINT16(1, stored->release_count);
+  TEST_ASSERT_EQUAL_INT8(-54, stored->last_rssi);
+}
+
+void test_learn_force_on_expires_and_remaining_is_finite() {
+  FakeClock clock;
+  FakeRadio radio;
+  FakeUdp udp;
+  funkmelder::GatewayConfig cfg = funkmelder::defaultGatewayConfig();
+  funkmelder::GatewayApplication app(cfg, clock, radio, udp, nullptr);
+  app.forceLearn(true);
+  TEST_ASSERT_TRUE(app.learnEnabled(clock.now_));
+  TEST_ASSERT_TRUE(app.learnRemainingMs(clock.now_) <= funkmelder::LearnGate::kDefaultOpenMs);
+  TEST_ASSERT_TRUE(app.learnRemainingMs(clock.now_) != 0xffffffffu);
+  clock.now_ += funkmelder::LearnGate::kDefaultOpenMs;
+  TEST_ASSERT_FALSE(app.learnEnabled(clock.now_));
+  TEST_ASSERT_EQUAL_UINT32(0, app.learnRemainingMs(clock.now_));
+}
+
 int runTests() {
   UNITY_BEGIN();
   RUN_TEST(test_radio_occupancy_reaches_subscribed_client);
@@ -394,6 +458,8 @@ int runTests() {
   RUN_TEST(test_heartbeat_delivers_firmware_update_same_poll);
   RUN_TEST(test_ack_sets_info_wanted_without_stored_version);
   RUN_TEST(test_probe_gets_unicast_beacon_and_adopt_keeps_candidate);
+  RUN_TEST(test_status_frame_stores_raw_without_changing_mask);
+  RUN_TEST(test_learn_force_on_expires_and_remaining_is_finite);
   return UNITY_END();
 }
 

@@ -26,6 +26,9 @@ public:
   void setConfig(const NodeConfig& config);
   const NodeConfig& config() const { return config_; }
   const OccupancyState& state() const { return state_; }
+  uint8_t rawOccupiedMask() const { return raw_mask_; }
+  uint16_t occupyCount() const { return occupy_count_; }
+  uint16_t releaseCount() const { return release_count_; }
 
   // `raw_high[i]` is the electrical GPIO level. true = HIGH = free.
   NodeDecision tick(uint32_t now_ms, const bool raw_high[kMaxChannels], bool magic_config,
@@ -49,6 +52,9 @@ private:
   uint32_t boot_ms_ = 0;
   bool announced_ = false;
   bool force_send_ = false;
+  uint8_t raw_mask_ = 0;
+  uint16_t occupy_count_ = 0;
+  uint16_t release_count_ = 0;
 };
 
 }  // namespace funkmelder

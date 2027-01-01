@@ -171,21 +171,48 @@ funkmelder::MacAddress selfMac() {
   return mac;
 }
 
+bool lastReport(const FakeRadio& radio, funkmelder::DecodedFrame& frame) {
+  for (std::size_t i = radio.history_.size(); i > 0; --i) {
+    if (funkmelder::decodeFrame(radio.history_[i - 1].data(), radio.history_[i - 1].size(), frame) &&
+        (frame.type == funkmelder::PacketType::Occupancy ||
+         frame.type == funkmelder::PacketType::Heartbeat)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool historyHasStatus(const FakeRadio& radio, funkmelder::DecodedFrame& frame) {
+  for (std::size_t i = radio.history_.size(); i > 0; --i) {
+    if (funkmelder::decodeFrame(radio.history_[i - 1].data(), radio.history_[i - 1].size(), frame) &&
+        frame.type == funkmelder::PacketType::Status) {
+      return true;
+    }
+  }
+  return false;
+}
+
 }  // namespace
 
 void test_initial_report_then_occupy_and_release_delay() {
   Env env(testConfig(), selfMac());
   TEST_ASSERT_TRUE(env.pump(80, 2));
   funkmelder::DecodedFrame frame;
-  TEST_ASSERT_TRUE(funkmelder::decodeFrame(env.radio.last_.data(), env.radio.last_.size(), frame));
+  TEST_ASSERT_TRUE(lastReport(env.radio, frame));
   TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(funkmelder::PacketType::Occupancy),
                           static_cast<uint8_t>(frame.type));
   TEST_ASSERT_EQUAL_UINT8(0x00, frame.occupied_mask);
+  funkmelder::DecodedFrame status;
+  TEST_ASSERT_TRUE(historyHasStatus(env.radio, status));
+  TEST_ASSERT_EQUAL_UINT8(0x00, status.raw_mask);
 
   env.inputs.levels_[0] = false;
   TEST_ASSERT_TRUE(env.pump(80, 4));
-  TEST_ASSERT_TRUE(funkmelder::decodeFrame(env.radio.last_.data(), env.radio.last_.size(), frame));
+  TEST_ASSERT_TRUE(lastReport(env.radio, frame));
   TEST_ASSERT_EQUAL_UINT8(0x01, frame.occupied_mask);
+  TEST_ASSERT_TRUE(historyHasStatus(env.radio, status));
+  TEST_ASSERT_EQUAL_UINT8(0x01, status.raw_mask);
+  TEST_ASSERT_TRUE(status.occupy_count >= 1);
 
   env.inputs.levels_[0] = true;
   const int sends_before_glitch = env.radio.sends_;
@@ -203,10 +230,8 @@ void test_initial_report_then_occupy_and_release_delay() {
     if (env.clock.millis() == before) {
       env.clock.advance(5);
     }
-    if (!env.radio.last_.empty() &&
-        funkmelder::decodeFrame(env.radio.last_.data(), env.radio.last_.size(), frame) &&
-        frame.type == funkmelder::PacketType::Occupancy && frame.occupied_mask == 0x00 &&
-        env.radio.sends_ >= sends_before_glitch + 2) {
+    if (lastReport(env.radio, frame) && frame.type == funkmelder::PacketType::Occupancy &&
+        frame.occupied_mask == 0x00 && env.radio.sends_ >= sends_before_glitch + 2) {
       released = true;
     }
   }
@@ -221,10 +246,34 @@ void test_initial_report_supports_all_valid_channel_counts() {
     TEST_ASSERT_TRUE(cfg.configured());
     TEST_ASSERT_TRUE(env.pump(80, 1));
     funkmelder::DecodedFrame frame;
-    TEST_ASSERT_TRUE(
-        funkmelder::decodeFrame(env.radio.last_.data(), env.radio.last_.size(), frame));
+    TEST_ASSERT_TRUE(lastReport(env.radio, frame));
     TEST_ASSERT_EQUAL_UINT8(channels, frame.channel_count);
   }
+}
+
+void test_release_clears_mask_while_raw_pin_is_free() {
+  Env env(testConfig(), selfMac());
+  TEST_ASSERT_TRUE(env.pump(80, 2));
+  env.inputs.levels_[0] = false;
+  TEST_ASSERT_TRUE(env.pump(80, 4));
+  funkmelder::DecodedFrame frame;
+  TEST_ASSERT_TRUE(lastReport(env.radio, frame));
+  TEST_ASSERT_EQUAL_UINT8(0x01, frame.occupied_mask);
+
+  env.inputs.levels_[0] = true;
+  bool released = false;
+  for (int i = 0; i < 80 && !released; ++i) {
+    env.app.poll();
+    env.clock.advance(10);
+    if (lastReport(env.radio, frame) && frame.occupied_mask == 0x00) {
+      released = true;
+    }
+  }
+  TEST_ASSERT_TRUE(released);
+  funkmelder::DecodedFrame status;
+  TEST_ASSERT_TRUE(historyHasStatus(env.radio, status));
+  TEST_ASSERT_EQUAL_UINT8(0x00, status.raw_mask);
+  TEST_ASSERT_TRUE(status.release_count >= 1);
 }
 
 void test_heartbeat_without_change() {
@@ -232,7 +281,7 @@ void test_heartbeat_without_change() {
   TEST_ASSERT_TRUE(env.pump(80, 2));
   TEST_ASSERT_TRUE(env.pump(120, 4));
   funkmelder::DecodedFrame frame;
-  TEST_ASSERT_TRUE(funkmelder::decodeFrame(env.radio.last_.data(), env.radio.last_.size(), frame));
+  TEST_ASSERT_TRUE(lastReport(env.radio, frame));
   TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(funkmelder::PacketType::Heartbeat),
                           static_cast<uint8_t>(frame.type));
   TEST_ASSERT_EQUAL_UINT16(3300, frame.vcc_mv);
@@ -465,6 +514,7 @@ void test_info_wanted_ack_ignored_on_v030() {
 int runTests() {
   UNITY_BEGIN();
   RUN_TEST(test_initial_report_then_occupy_and_release_delay);
+  RUN_TEST(test_release_clears_mask_while_raw_pin_is_free);
   RUN_TEST(test_initial_report_supports_all_valid_channel_counts);
   RUN_TEST(test_heartbeat_without_change);
   RUN_TEST(test_unconfigured_node_discovers_gateway_before_portal);

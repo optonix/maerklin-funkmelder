@@ -64,7 +64,11 @@ main { max-width: 1100px; margin: 0 auto; padding: 18px; }
   background: var(--card); border: 1px solid var(--line); border-radius: var(--radius);
   box-shadow: var(--shadow); padding: 14px 16px;
 }
-.card.fresh { outline: 2px solid var(--accent); }
+.card.fresh { outline: 2px dashed #3b6ea5; }
+.pill.online { color: var(--free); font-weight: 650; }
+.pill.delayed { color: var(--warn); font-weight: 650; }
+.pill.offline { color: var(--bad); font-weight: 650; }
+.pill.ok { color: var(--ink); }
 .card h2 { margin: 0 0 2px; font-size: 18px; }
 .muted { color: var(--muted); }
 .lamps { display: flex; gap: 8px; margin: 12px 0; }
@@ -151,6 +155,8 @@ button:disabled { opacity: 0.55; cursor: not-allowed; }
 const $ = (s, r=document) => r.querySelector(s);
 const app = $("#app");
 let snap = null;
+let snapAt = 0;
+let liveAgeTimer = null;
 let token = sessionStorage.getItem("fm-token") || "";
 let route = "dash";
 let query = "";
@@ -229,15 +235,51 @@ async function copyTextToClipboard(text) {
   return copyWithTextarea(false);
 }
 function esc(s) { return String(s ?? "").replace(/[&<>"']/g, c => ({ "&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;" }[c])); }
-function age(ms) {
-  if (!ms) return "noch nie";
-  const s = Math.round(ms / 1000);
+function age(ms, seen) {
+  if (seen === false || (seen == null && !ms)) return "noch nie";
+  const s = Math.round((ms || 0) / 1000);
+  if (s < 1) return "gerade eben";
   if (s < 60) return "vor " + s + " s";
   const m = Math.round(s / 60);
   if (m < 90) return "vor " + m + " min";
   return "vor " + Math.round(m / 60) + " h";
 }
-function volts(mv) { return mv ? (mv / 1000).toFixed(2) + " V" : "–"; }
+function liveAge(node) {
+  if (!node || node.seen === false) return null;
+  if (node.seen !== true && !node.age_ms) return null;
+  return (node.age_ms || 0) + (snapAt ? Date.now() - snapAt : 0);
+}
+function linkState(node) {
+  const ageMs = liveAge(node);
+  if (ageMs == null) return "offline";
+  if (ageMs < 65000) return "online";
+  if (ageMs < 130000) return "delayed";
+  return "offline";
+}
+function linkLabel(node) {
+  const state = linkState(node);
+  if (state === "online") return "Online";
+  if (state === "delayed") return "Verzögert";
+  return "Offline";
+}
+function seenText(node) {
+  const ageMs = liveAge(node);
+  if (ageMs == null) return "noch nie gesehen";
+  return "zuletzt gesehen " + age(ageMs, true);
+}
+function volts(mv, seen) { return mv ? (mv / 1000).toFixed(2) + " V" : (seen === false ? "unbekannt" : "–"); }
+function rssiText(node) { return node.seen === false ? "unbekannt" : (node.rssi + " dBm"); }
+function fwText(node) { return node.fw ? node.fw : "unbekannt"; }
+function rawText(node) {
+  if (!node.raw_valid) return "raw unbekannt";
+  return "raw " + node.raw;
+}
+function freshLearned(node) {
+  if (!node || !node.learned) return false;
+  const ageMs = (node.learned_age_ms || 0) + (snapAt ? Date.now() - snapAt : 0);
+  return ageMs < 600000;
+}
+function markSnap() { snapAt = Date.now(); }
 async function api(path, fields, raw) {
   const headers = {};
   if (token) headers["X-Token"] = token;
@@ -284,14 +326,18 @@ function lamps(node) {
   return html;
 }
 function card(node) {
-  const fresh = node.learned_age_ms && node.learned_age_ms < 600000;
+  const fresh = freshLearned(node);
+  const link = linkState(node);
   return `<article class="card${fresh ? " fresh" : ""}" data-mac="${esc(node.mac)}">
     <h2>${esc(node.name || node.mac)}</h2>
     <div class="muted">${esc(node.note || "Kein Ort hinterlegt")} · ${esc(node.mac)}</div>
     <div class="lamps">${lamps(node)}</div>
     <div class="meta">
-      <span>${node.rssi} dBm</span><span>${volts(node.vcc_mv)}</span>
-      <span>${esc(node.fw || "–")}</span><span>${age(node.age_ms)}</span>
+      <span class="pill ${link}">${linkLabel(node)}</span>
+      <span>${esc(seenText(node))}</span>
+      <span>${esc(rssiText(node))}</span><span>${volts(node.vcc_mv, node.seen)}</span>
+      <span>${esc(fwText(node))}</span>
+      <span>Maske ${node.mask} · ${esc(rawText(node))}</span>
       <span class="pill ${esc(node.health)}">${node.health === "ok" ? "in Ordnung" : node.health === "gaps" ? "Lücken " + node.gaps : "still"}</span>
       <span>R-BUS ${node.base}${node.channels > 1 ? "–" + (node.base + node.channels - 1) : ""}</span>
     </div></article>`;
@@ -559,6 +605,7 @@ async function pollGatewayAfterOta(expectedVersion) {
     await new Promise(r => setTimeout(r, 1500));
     try {
       snap = await (await fetch("/api/snapshot")).json();
+      markSnap();
       await loadFirmware();
       const ver = (firmwareInfo && firmwareInfo.gateway_version) || (snap && snap.firmware) || "";
       if (!expectedVersion || ver === expectedVersion || ver !== "dev") {
@@ -723,7 +770,8 @@ function findSnapNode(mac) {
   return (snap.nodes || []).find(n => n.mac === mac);
 }
 function nodeStatsLine(node) {
-  return `Firmware ${node.fw || "unbekannt"} · ${node.rssi} dBm · ${volts(node.vcc_mv)} · ${age(node.age_ms)} · Lücken (1 h) ${node.gaps}${node.gaps_total != null ? ` · seit Gateway-Start ${node.gaps_total}` : ""}`;
+  const counters = node.raw_valid ? ` · Belegen ${node.occupy_n} · Frei ${node.release_n}` : "";
+  return `${linkLabel(node)} · ${seenText(node)} · Firmware ${fwText(node)} · ${rssiText(node)} · ${volts(node.vcc_mv, node.seen)} · Maske ${node.mask} · ${rawText(node)}${counters} · Lücken (1 h) ${node.gaps}${node.gaps_total != null ? ` · seit Gateway-Start ${node.gaps_total}` : ""}`;
 }
 function scheduleNodeAddressCheck() {
   if (nodeCheckTimer) clearTimeout(nodeCheckTimer);
@@ -864,8 +912,12 @@ function syncDashNodeCard(node) {
   if (lampsEl) lampsEl.innerHTML = lamps(node);
   const meta = el.querySelector(".meta");
   if (meta) {
-    meta.innerHTML = `<span>${node.rssi} dBm</span><span>${volts(node.vcc_mv)}</span>
-      <span>${esc(node.fw || "–")}</span><span>${age(node.age_ms)}</span>
+    const link = linkState(node);
+    meta.innerHTML = `<span class="pill ${link}">${linkLabel(node)}</span>
+      <span>${esc(seenText(node))}</span>
+      <span>${esc(rssiText(node))}</span><span>${volts(node.vcc_mv, node.seen)}</span>
+      <span>${esc(fwText(node))}</span>
+      <span>Maske ${node.mask} · ${esc(rawText(node))}</span>
       <span class="pill ${esc(node.health)}">${node.health === "ok" ? "in Ordnung" : node.health === "gaps" ? "Lücken " + node.gaps : "still"}</span>
       <span>R-BUS ${node.base}${node.channels > 1 ? "–" + (node.base + node.channels - 1) : ""}</span>`;
   }
@@ -903,7 +955,9 @@ function syncDashView() {
   const q = query.toLowerCase();
   const nodes = (snap.nodes || []).filter(n => !q || (n.name + n.note + n.mac).toLowerCase().includes(q));
   const meta = $("#dash-meta");
-  if (meta) meta.textContent = `${nodes.length} Knoten · Kanal ${snap.gateway_channel} · ${snap.firmware || ""}`;
+  const all = snap.nodes || [];
+  const online = all.filter(n => linkState(n) === "online").length;
+  if (meta) meta.textContent = `${online} von ${all.length} Meldern online · ${nodes.length} Knoten · Kanal ${snap.gateway_channel} · ${snap.firmware || ""}`;
   const list = $("#dash-cards");
   const empty = $("#dash-empty");
   if (!list) return;
@@ -912,7 +966,7 @@ function syncDashView() {
   nodes.forEach(n => {
     if (!list.querySelector(`[data-mac="${CSS.escape(n.mac)}"]`)) {
       const article = document.createElement("article");
-      article.className = "card" + (n.learned_age_ms && n.learned_age_ms < 600000 ? " fresh" : "");
+      article.className = "card" + (freshLearned(n) ? " fresh" : "");
       article.dataset.mac = n.mac;
       article.innerHTML = `<h2>${esc(n.name || n.mac)}</h2>
         <div class="muted">${esc(n.note || "Kein Ort hinterlegt")} · ${esc(n.mac)}</div>
@@ -921,7 +975,7 @@ function syncDashView() {
     }
     syncDashNodeCard(n);
     const card = list.querySelector(`[data-mac="${CSS.escape(n.mac)}"]`);
-    if (card) card.classList.toggle("fresh", !!(n.learned_age_ms && n.learned_age_ms < 600000));
+    if (card) card.classList.toggle("fresh", freshLearned(n));
   });
   if (empty) empty.style.display = nodes.length ? "none" : "block";
 }
@@ -937,6 +991,8 @@ function applyOccupancyEvent(ev) {
   if (ev.rssi != null) node.rssi = ev.rssi;
   if (ev.vcc_mv != null) node.vcc_mv = ev.vcc_mv;
   node.age_ms = 0;
+  node.seen = true;
+  snapAt = Date.now();
   if (route === "dash" && dashShellReady) syncDashNodeCard(node);
   if (route === "node" && selected === ev.mac && $("#node-shell")) syncNodeView(node, false);
   if (route === "map" && $("#map-grid")) syncMapView();
@@ -953,6 +1009,7 @@ function applyWsPayload(data) {
   if (data.type === "presence") { applyPresenceEvent(data); return; }
   if (Array.isArray(data.nodes)) {
     snap = data;
+    markSnap();
     refreshRouteInPlace();
   }
 }
@@ -1033,7 +1090,7 @@ function syncLearnView() {
     });
   }
   if (noC) noC.style.display = candidates.length ? "none" : "block";
-  const fresh = (snap.nodes || []).filter(n => n.learned_age_ms && n.learned_age_ms < 600000);
+  const fresh = (snap.nodes || []).filter(n => freshLearned(n));
   const freshEl = $("#learn-fresh");
   const noF = $("#learn-no-fresh");
   if (freshEl) freshEl.innerHTML = fresh.map(card).join("");
@@ -1626,6 +1683,7 @@ function paintSettings() {
 async function refresh() {
   try {
     snap = await (await fetch("/api/snapshot")).json();
+    markSnap();
     paintKeyBanner();
     if (route === "firmware") await loadFirmware();
     if (wsConnected && route !== "log") {
@@ -1668,9 +1726,21 @@ function live() {
     setupPollFallback();
   }
 }
-if (window.__PREVIEW) { snap = window.__PREVIEW; firmwareInfo = window.__PREVIEW.firmwareStatus || { nodes: (snap.nodes || []).map(n => ({ mac: n.mac, name: n.name, fw: n.fw, status: "update-available" })), gateway_version: snap.firmware, board: snap.board || "esp32dev", target_version: "v0.1.3", image_ready: true }; paint(); }
+function setupLiveAgeTimer() {
+  if (liveAgeTimer) clearInterval(liveAgeTimer);
+  liveAgeTimer = setInterval(() => {
+    if (!snap) return;
+    if (route === "dash" && dashShellReady) syncDashView();
+    else if (route === "node" && nodeShellMac) {
+      const node = findSnapNode(nodeShellMac);
+      if (node) syncNodeView(node, false);
+    }
+  }, 1000);
+}
+if (window.__PREVIEW) { snap = window.__PREVIEW; markSnap(); firmwareInfo = window.__PREVIEW.firmwareStatus || { nodes: (snap.nodes || []).map(n => ({ mac: n.mac, name: n.name, fw: n.fw, status: "update-available" })), gateway_version: snap.firmware, board: snap.board || "esp32dev", target_version: "v0.1.3", image_ready: true }; paint(); }
 refresh();
 setupPollFallback();
+setupLiveAgeTimer();
 live();
 </script>
 </body>

@@ -115,6 +115,8 @@ void NodeApplication::stampFrameFlags(uint8_t* frame, std::size_t length) const 
     return;
   }
   frame[13] = nodeAirFlags();
+  // Report the channel the radio is actually using, not a stale stored value.
+  frame[15] = channel_.channel();
   const uint16_t crc = crc16CcittFalse(frame, 22);
   frame[22] = static_cast<uint8_t>(crc);
   frame[23] = static_cast<uint8_t>(crc >> 8);
@@ -538,6 +540,18 @@ NodeStep NodeApplication::poll() {
       radio_.stop();
       power_.lightSleep(config_.sample_period_ms, -1, false);
       return NodeStep::Sampling;
+    }
+    // Extra diagnostics frame. Older gateways drop type 12 and keep the
+    // occupancy/heartbeat that was already sent. Reuse that sequence so the
+    // status frame does not open a sequence gap.
+    DecodedFrame sent_report;
+    if (decodeFrame(stamped, kFrameSize, sent_report)) {
+      uint8_t status[kFrameSize];
+      if (encodeStatus(self_, sent_report.sequence, config_.channel_count,
+                       controller_.rawOccupiedMask(), channel_.channel(),
+                       controller_.occupyCount(), controller_.releaseCount(), status)) {
+        (void)radio_.send(dest, status, kFrameSize);
+      }
     }
     if (!broadcast_send_mode_) {
       unicast_fail_streak_ = 0;

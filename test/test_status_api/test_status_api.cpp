@@ -316,6 +316,48 @@ void test_snapshot_escapes_ssid_and_node_names() {
   TEST_ASSERT_NOT_NULL(std::strstr(json, "\"note\":\"Gleis \\\"3\\\"\""));
 }
 
+void test_node_json_reports_seen_raw_and_learned_age() {
+  funkmelder::NodeRegistry registry;
+  TEST_ASSERT_TRUE(registry.assign(macWith(5), 20, 1, "Sued"));
+  funkmelder::NodeRecord* node = registry.findMutable(macWith(5));
+  TEST_ASSERT_NOT_NULL(node);
+  node->learned_ms = 1000;
+  node->last_seen_ms = 1500;
+  node->last_mask = 0x01;
+  node->raw_valid = true;
+  node->raw_mask = 0x00;
+  node->occupy_count = 4;
+  node->release_count = 3;
+  node->last_wifi_channel = 1;
+  node->last_rssi = -60;
+  node->vcc_mv = 3300;
+
+  char json[2048];
+  TEST_ASSERT_TRUE(funkmelder::writeNodesJson(registry, 1, 2500, json, sizeof(json)) > 0);
+  assertValidJson(json);
+  TEST_ASSERT_NOT_NULL(std::strstr(json, "\"seen\":true"));
+  TEST_ASSERT_NOT_NULL(std::strstr(json, "\"raw\":0"));
+  TEST_ASSERT_NOT_NULL(std::strstr(json, "\"raw_valid\":true"));
+  TEST_ASSERT_NOT_NULL(std::strstr(json, "\"mask\":1"));
+  TEST_ASSERT_NOT_NULL(std::strstr(json, "\"occupy_n\":4"));
+  TEST_ASSERT_NOT_NULL(std::strstr(json, "\"release_n\":3"));
+  TEST_ASSERT_NOT_NULL(std::strstr(json, "\"learned\":true"));
+  TEST_ASSERT_NOT_NULL(std::strstr(json, "\"learned_age_ms\":1500"));
+  TEST_ASSERT_NOT_NULL(std::strstr(json, "\"channel_mismatch\":false"));
+  TEST_ASSERT_NOT_NULL(std::strstr(json, "\"age_ms\":1000"));
+
+  TEST_ASSERT_TRUE(funkmelder::writeNodesJson(registry, 6, 2500, json, sizeof(json)) > 0);
+  TEST_ASSERT_NOT_NULL(std::strstr(json, "\"channel_mismatch\":true"));
+
+  node->last_wifi_channel = 0;
+  TEST_ASSERT_TRUE(funkmelder::writeNodesJson(registry, 6, 2500, json, sizeof(json)) > 0);
+  TEST_ASSERT_NOT_NULL(std::strstr(json, "\"channel_mismatch\":false"));
+
+  node->learned_ms = 1000;
+  TEST_ASSERT_TRUE(funkmelder::writeNodesJson(registry, 1, 1000 + 600000, json, sizeof(json)) > 0);
+  TEST_ASSERT_NOT_NULL(std::strstr(json, "\"learned_age_ms\":600000"));
+}
+
 void test_nodes_feedback_and_backup_are_valid_json() {
   funkmelder::NodeRegistry registry;
   TEST_ASSERT_TRUE(registry.assign(macWith(4), 12, 1, "Sued"));
@@ -340,6 +382,7 @@ int runTests() {
   RUN_TEST(test_empty_snapshot_is_valid_json);
   RUN_TEST(test_populated_snapshot_is_valid_json);
   RUN_TEST(test_snapshot_escapes_ssid_and_node_names);
+  RUN_TEST(test_node_json_reports_seen_raw_and_learned_age);
   RUN_TEST(test_nodes_feedback_and_backup_are_valid_json);
   return UNITY_END();
 }

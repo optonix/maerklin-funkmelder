@@ -8,7 +8,7 @@ mit einem ESP32-Gateway. Das Gateway sieht für iTrain und Rocrail aus wie eine
 **Roco-Z21 nur für Rückmeldungen** (UDP 21105). Die ESU ECoS bleibt die
 fahrende Zentrale.
 
-Aktueller Stand: **v0.4.0**. Die vollständige Anleitung steht im
+Aktueller Stand: **v0.4.1**. Die vollständige Anleitung steht im
 [Handbuch](docs/handbuch.md).
 
 ```mermaid

@@ -14,7 +14,7 @@ Danach braucht auch das Ändern des Kennworts einen gültigen Token.
 | --- | --- |
 | `GET /` | Oberfläche, gzip |
 | `GET /api/snapshot` | Knoten, Kandidaten, Lerncountdown, Z21, IP |
-| `GET /api/nodes` | Knotenliste |
+| `GET /api/nodes` | Knotenliste. Je Melder unter anderem `mask`, `raw`, `raw_valid`, `occupy_n`, `release_n`, `seen`, `learned`, `learned_age_ms` |
 | `GET /api/feedback` | 20 Modulbytes |
 | `GET /api/export` | Sicherung Version 2 inkl. Schlüssel, nur mit Token |
 | `GET /api/secret` | Installationsschlüssel, nur mit Token |
@@ -57,3 +57,8 @@ gespeichert wird, oder das Gateway im Ack das Bit **Info wanted** setzt.
 Melder ab v0.3.1 tun das höchstens alle 30 s. Darin stehen bis zu 10 Zeichen
 der Firmware. Ältere Gateways ignorieren den Typ. Ein Info-Rahmen mit
 Sequenz 0 kündigt einen Neustart an und zählt nicht als Lücke.
+
+Ab v0.4.1 folgt auf Occupancy und Heartbeat ein Statusrahmen (Typ 12, 24 Byte).
+Darin stehen der ungefilterte Pin-Pegel und die Zähler für Belegen und
+Freiwerden. Der Rahmen wiederholt die Sequenz der gerade gesendeten Meldung
+und ändert die Belegung nicht. Ein Gateway vor v0.4.1 verwirft Typ 12.

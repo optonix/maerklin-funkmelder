@@ -67,9 +67,11 @@ bool decodeFrame(const uint8_t* data, std::size_t length, DecodedFrame& out) {
     return false;
   }
   const uint8_t type = data[3];
-  if (type < static_cast<uint8_t>(PacketType::Occupancy) ||
-      type > static_cast<uint8_t>(PacketType::AdoptRequest) ||
-      type == static_cast<uint8_t>(PacketType::AuthCommand)) {
+  const bool known = (type >= static_cast<uint8_t>(PacketType::Occupancy) &&
+                      type <= static_cast<uint8_t>(PacketType::AdoptRequest) &&
+                      type != static_cast<uint8_t>(PacketType::AuthCommand)) ||
+                     type == static_cast<uint8_t>(PacketType::Status);
+  if (!known) {
     return false;
   }
   out.type = static_cast<PacketType>(type);
@@ -82,6 +84,14 @@ bool decodeFrame(const uint8_t* data, std::size_t length, DecodedFrame& out) {
   out.vcc_mv = readLe16(data + 16);
   out.uptime_ms = readLe32(data + 18);
   out.info_text[0] = '\0';
+  out.raw_mask = 0;
+  out.occupy_count = 0;
+  out.release_count = 0;
+  if (out.type == PacketType::Status) {
+    out.raw_mask = out.occupied_mask;
+    out.occupy_count = out.vcc_mv;
+    out.release_count = static_cast<uint16_t>(out.uptime_ms);
+  }
   if (out.type == PacketType::Info) {
     std::size_t n = 0;
     while (n < 10 && data[12 + n] >= 32 && data[12 + n] < 127) {
@@ -112,6 +122,22 @@ bool encodeInfo(const MacAddress& node, uint8_t wifi_channel, const char* text,
   }
   writeLe16(out + 22, crc16CcittFalse(out, 22));
   return true;
+}
+
+bool encodeStatus(const MacAddress& node, uint16_t sequence, uint8_t channel_count,
+                  uint8_t raw_mask, uint8_t wifi_channel, uint16_t occupy_count,
+                  uint16_t release_count, uint8_t out[kFrameSize]) {
+  DecodedFrame frame;
+  frame.type = PacketType::Status;
+  frame.node_id = node;
+  frame.sequence = sequence;
+  frame.channel_count = channel_count;
+  frame.flags = kStatusFlagRawValid;
+  frame.occupied_mask = raw_mask;
+  frame.wifi_channel = wifi_channel;
+  frame.vcc_mv = occupy_count;
+  frame.uptime_ms = release_count;
+  return encodeFrame(frame, out);
 }
 
 namespace {
@@ -239,6 +265,8 @@ const char* packetTypeName(PacketType type) {
       return "Info";
     case PacketType::AdoptRequest:
       return "AdoptRequest";
+    case PacketType::Status:
+      return "Status";
   }
   return "?";
 }

@@ -37,7 +37,13 @@ enum class PacketType : uint8_t {
   AuthCommand = 7,
   Info = 8,  // short firmware tag in bytes 12..21
   AdoptRequest = 9,
+  // Optional diagnostics. Same 24-byte frame. Older gateways drop unknown types.
+  // occupied_mask is the raw (undebounced) occupied mask, bit0 = K1.
+  // vcc_mv holds the occupy-transition count, uptime_ms the release-transition count.
+  Status = 12,
 };
+
+constexpr uint8_t kStatusFlagRawValid = 0x80;
 
 constexpr std::size_t kAirCapacity = 80;
 constexpr std::size_t kCommandFrameSize = 48;
@@ -92,11 +98,17 @@ struct DecodedFrame {
   uint16_t vcc_mv = 0;
   uint32_t uptime_ms = 0;
   char info_text[11]{};
+  uint8_t raw_mask = 0;
+  uint16_t occupy_count = 0;
+  uint16_t release_count = 0;
 };
 
 bool encodeFrame(const DecodedFrame& frame, uint8_t out[kFrameSize]);
 bool encodeInfo(const MacAddress& node, uint8_t wifi_channel, const char* text,
                 uint8_t out[kFrameSize]);
+bool encodeStatus(const MacAddress& node, uint16_t sequence, uint8_t channel_count,
+                  uint8_t raw_mask, uint8_t wifi_channel, uint16_t occupy_count,
+                  uint16_t release_count, uint8_t out[kFrameSize]);
 bool decodeFrame(const uint8_t* data, std::size_t length, DecodedFrame& out);
 
 // Authenticated command. HMAC-SHA256 (first 16 bytes) over the header, keyed by

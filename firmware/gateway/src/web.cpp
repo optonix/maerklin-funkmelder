@@ -34,6 +34,15 @@ namespace {
 constexpr std::size_t kJsonCap = 24576;
 constexpr uint32_t kSnapshotPushMs = 5000;
 
+uint8_t liveRadioChannel(uint8_t fallback) {
+  uint8_t primary = 0;
+  wifi_second_chan_t second = WIFI_SECOND_CHAN_NONE;
+  if (esp_wifi_get_channel(&primary, &second) == ESP_OK && primary >= 1 && primary <= 13) {
+    return primary;
+  }
+  return fallback;
+}
+
 bool pullJsonString(const char* line, const char* key, char* out, std::size_t cap) {
   if (line == nullptr || key == nullptr || out == nullptr || cap == 0) {
     return false;
@@ -229,7 +238,8 @@ std::size_t StatusSite::fillSnapshot(char* out, std::size_t cap) {
     return 0;
   }
   const uint32_t now = millis();
-  const uint8_t channel = app_.radioChannel() == 0 ? espnow_channel_ : app_.radioChannel();
+  const uint8_t channel =
+      liveRadioChannel(app_.radioChannel() == 0 ? espnow_channel_ : app_.radioChannel());
 #if defined(FUNKMELDER_GATEWAY_WIFI)
   const String ip = WiFi.localIP().toString();
   const String ssid = WiFi.SSID();
@@ -309,7 +319,8 @@ void StatusSite::handleSnapshot() {
 
 void StatusSite::handleNodes() {
   char* body = new char[kJsonCap];
-  const uint8_t channel = app_.radioChannel() == 0 ? espnow_channel_ : app_.radioChannel();
+  const uint8_t channel =
+      liveRadioChannel(app_.radioChannel() == 0 ? espnow_channel_ : app_.radioChannel());
   const std::size_t n = writeNodesJson(app_.registry(), channel, millis(), body, kJsonCap);
   if (n == 0) {
     delete[] body;
