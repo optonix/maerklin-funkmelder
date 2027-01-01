@@ -1,5 +1,20 @@
 # Changelog
 
+## v0.4.1 — 2027-01-01
+
+### Added
+
+- **Melder online:** Die Übersicht zeigt je Melder **Online**, **Verzögert** oder **Offline**, „zuletzt gesehen vor …“ und oben „N von M Meldern online“. Grün bedeutet nur Online. Frisch übernommene Melder haben einen gestrichelten Rand, keinen grünen.
+- **Rohpegel:** Melder ab v0.4.1 senden nach Occupancy und Heartbeat einen Statusrahmen (Typ 12) mit dem ungefilterten Pin-Pegel und Zählern für Belegen und Freiwerden. Die Übersicht zeigt `raw` neben der Maske. Ältere Gateways verwerfen Typ 12 und bleiben mit Occupancy und Heartbeat kompatibel. Ältere Melder senden keinen Rohpegel; die Anzeige bleibt „raw unbekannt“.
+
+### Fixed
+
+- **Lernfenster:** Restzeit und Ablauf rechnen wrap-sicher. **Einschalten** öffnet wieder 10 Minuten und endet danach. Die Restzeit ist nicht mehr `4294967295`.
+- **Kanal:** Gateway und Melder melden den tatsächlich benutzten ESP-NOW-Kanal. Eine Abweichung erscheint nur, wenn beide Seiten einen gültigen Kanal 1…13 haben und diese sich unterscheiden.
+- **Leere Felder:** RSSI, Spannung, Firmware und Alter werden mit dem ersten Kontakt gefüllt. Fehlt ein Wert noch, steht **unbekannt** statt 0 oder einem leeren Feld.
+- **Frisch übernommen:** `learned_age_ms` läuft mit und die Markierung endet nach 10 Minuten.
+- **Hängende Belegung:** Nach dem Light-Sleep setzt der Melder die Kontakteingänge wieder auf INPUT, bevor er sie liest. Ein GPIO-Wakeup konnte den Pegel sonst auf LOW halten, bis der Melder neu startete. Entprellung, Abfallverzögerung und Heartbeat selbst haben die Belegung nicht festgehalten: bleibt der Pin HIGH, wird nach 1,5 s frei.
+
 ## v0.4.0 — 2026-12-29
 
 ### Changed

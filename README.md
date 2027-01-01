@@ -8,7 +8,7 @@ mit einem ESP32-Gateway. Das Gateway sieht für iTrain und Rocrail aus wie eine
 **Roco-Z21 nur für Rückmeldungen** (UDP 21105). Die ESU ECoS bleibt die
 fahrende Zentrale.
 
-Aktueller Stand: **v0.4.0**. Die vollständige Anleitung steht im
+Aktueller Stand: **v0.4.1**. Die vollständige Anleitung steht im
 [Handbuch](docs/handbuch.md).
 
 ```mermaid
@@ -39,7 +39,7 @@ flowchart LR
 
 Standard-Gateway ist ein ESP32-DevKitC im Heim-WLAN (`gateway_esp32dev`). Das
 WT32-ETH01 mit Ethernet bleibt als Umgebung `gateway` baubar. Firmware-Images:
-[Release v0.4.0](https://github.com/optonix/maerklin-funkmelder/releases/tag/v0.4.0).
+[Release v0.4.1](https://github.com/optonix/maerklin-funkmelder/releases/tag/v0.4.1).
 
 ## Weitere Dokumente
 

@@ -141,6 +141,31 @@ void NodeRegistry::noteInfoSeenThisBoot(const MacAddress& mac) {
   }
 }
 
+void NodeRegistry::noteContact(const MacAddress& mac, int8_t rssi, uint32_t now_ms,
+                               uint8_t wifi_channel) {
+  NodeRecord* node = findSlot(mac);
+  if (node == nullptr) {
+    return;
+  }
+  node->last_seen_ms = now_ms == 0 ? 1 : now_ms;
+  node->last_rssi = rssi;
+  if (wifi_channel >= 1 && wifi_channel <= 13) {
+    node->last_wifi_channel = wifi_channel;
+  }
+}
+
+void NodeRegistry::noteRawStatus(const MacAddress& mac, uint8_t raw_mask, uint16_t occupy_count,
+                                 uint16_t release_count) {
+  NodeRecord* node = findSlot(mac);
+  if (node == nullptr) {
+    return;
+  }
+  node->raw_valid = true;
+  node->raw_mask = raw_mask;
+  node->occupy_count = occupy_count;
+  node->release_count = release_count;
+}
+
 void NodeRegistry::advanceGapWindow(NodeRecord& node, uint32_t now_ms) const {
   if (node.gap_hour_epoch_ms == 0) {
     node.gap_hour_epoch_ms = now_ms;
@@ -233,14 +258,18 @@ ApplyResult NodeRegistry::apply(const DecodedFrame& frame, int8_t rssi, uint32_t
     node->channel_count = frame.channel_count;
     defaultName(frame.node_id, node->name, sizeof(node->name));
     result.learned = true;
-    node->learned_ms = now_ms;
+    node->learned_ms = now_ms == 0 ? 1 : now_ms;
     dirty_ = true;
   }
 
-  node->last_seen_ms = now_ms;
+  node->last_seen_ms = now_ms == 0 ? 1 : now_ms;
   node->last_rssi = rssi;
-  node->last_wifi_channel = frame.wifi_channel;
-  node->vcc_mv = frame.vcc_mv;
+  if (frame.wifi_channel >= 1 && frame.wifi_channel <= 13) {
+    node->last_wifi_channel = frame.wifi_channel;
+  }
+  if (frame.vcc_mv != 0) {
+    node->vcc_mv = frame.vcc_mv;
+  }
 
   if (node->have_sequence && frame.sequence == node->last_sequence) {
     result.accepted = true;

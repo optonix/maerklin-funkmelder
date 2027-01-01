@@ -37,6 +37,10 @@ struct NodeRecord {
   bool sequence_restart_hint = false;
   uint16_t vcc_mv = 0;
   bool info_seen_this_boot = false;  // runtime: Info received since gateway boot
+  bool raw_valid = false;
+  uint8_t raw_mask = 0;
+  uint16_t occupy_count = 0;
+  uint16_t release_count = 0;
 };
 
 struct ApplyResult {
@@ -82,6 +86,10 @@ public:
   // Persists only when the normalized tag changes.
   bool setFirmwareVersion(const MacAddress& mac, const char* version);
   void noteInfoSeenThisBoot(const MacAddress& mac);
+  // Presence from Info or Status. Does not change occupancy or sequence.
+  void noteContact(const MacAddress& mac, int8_t rssi, uint32_t now_ms, uint8_t wifi_channel);
+  void noteRawStatus(const MacAddress& mac, uint8_t raw_mask, uint16_t occupy_count,
+                     uint16_t release_count);
   uint16_t gapCountHour(const NodeRecord& node, uint32_t now_ms) const;
   const NodeRecord* at(std::size_t index) const {
     return index < kMaxNodes ? &nodes_[index] : nullptr;

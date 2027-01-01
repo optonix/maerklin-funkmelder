@@ -1,6 +1,7 @@
 #include <unity.h>
 
 #include "funkmelder/config.hpp"
+#include "funkmelder/crc16.hpp"
 #include "funkmelder/protocol.hpp"
 
 void test_roundtrip() {
@@ -52,6 +53,41 @@ void test_rejects_bad_crc_magic_and_version() {
   TEST_ASSERT_FALSE(funkmelder::decodeFrame(raw, sizeof(raw) - 1, out));
 }
 
+void test_status_frame_roundtrip_and_classic_frame_still_decodes() {
+  uint8_t raw[funkmelder::kFrameSize];
+  funkmelder::MacAddress node{};
+  node.bytes[5] = 0x3C;
+  TEST_ASSERT_TRUE(funkmelder::encodeStatus(node, 9, 1, 0x01, 1, 4, 3, raw));
+  funkmelder::DecodedFrame out;
+  TEST_ASSERT_TRUE(funkmelder::decodeFrame(raw, sizeof(raw), out));
+  TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(funkmelder::PacketType::Status),
+                          static_cast<uint8_t>(out.type));
+  TEST_ASSERT_EQUAL_UINT8(0x01, out.raw_mask);
+  TEST_ASSERT_EQUAL_UINT16(4, out.occupy_count);
+  TEST_ASSERT_EQUAL_UINT16(3, out.release_count);
+  TEST_ASSERT_EQUAL_UINT8(funkmelder::kStatusFlagRawValid, out.flags);
+
+  funkmelder::DecodedFrame classic;
+  classic.type = funkmelder::PacketType::Heartbeat;
+  classic.node_id = node;
+  classic.channel_count = 1;
+  classic.occupied_mask = 0x01;
+  classic.wifi_channel = 1;
+  classic.vcc_mv = 3300;
+  TEST_ASSERT_TRUE(funkmelder::encodeFrame(classic, raw));
+  TEST_ASSERT_TRUE(funkmelder::decodeFrame(raw, sizeof(raw), out));
+  TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(funkmelder::PacketType::Heartbeat),
+                          static_cast<uint8_t>(out.type));
+  TEST_ASSERT_EQUAL_UINT8(0x01, out.occupied_mask);
+  TEST_ASSERT_EQUAL_UINT16(3300, out.vcc_mv);
+
+  raw[3] = 13;
+  const uint16_t crc = funkmelder::crc16CcittFalse(raw, 22);
+  raw[22] = static_cast<uint8_t>(crc);
+  raw[23] = static_cast<uint8_t>(crc >> 8);
+  TEST_ASSERT_FALSE(funkmelder::decodeFrame(raw, sizeof(raw), out));
+}
+
 void test_node_config_roundtrip() {
   const char* text =
       "name=Gleis-12\nchannels=4\ngateway=aa:bb:cc:dd:ee:ff\nwifi_channel=6\n"
@@ -90,6 +126,7 @@ int runTests() {
   UNITY_BEGIN();
   RUN_TEST(test_roundtrip);
   RUN_TEST(test_rejects_bad_crc_magic_and_version);
+  RUN_TEST(test_status_frame_roundtrip_and_classic_frame_still_decodes);
   RUN_TEST(test_node_config_roundtrip);
   RUN_TEST(test_node_config_rejects_bad_values);
   return UNITY_END();

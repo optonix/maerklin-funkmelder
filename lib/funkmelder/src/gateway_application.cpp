@@ -186,20 +186,34 @@ void GatewayApplication::poll() {
         registry_.noteSequenceRestartHint(frame.node_id);
       }
       NodeRecord* known = registry_.findMutable(frame.node_id);
-      if (known != nullptr && frame.info_text[0] != '\0') {
+      if (known != nullptr) {
+        // Info overwrites the channel byte, so do not treat it as a channel report.
+        registry_.noteContact(frame.node_id, rssi, clock_.millis(), 0);
         if (isBroadcastMac(from)) {
           known->link_broadcast = true;
         }
         registry_.noteInfoSeenThisBoot(frame.node_id);
-        if (registry_.setFirmwareVersion(frame.node_id, frame.info_text)) {
+        if (frame.info_text[0] != '\0' &&
+            registry_.setFirmwareVersion(frame.node_id, frame.info_text)) {
           persist();
         }
         known = registry_.findMutable(frame.node_id);
-        firmware_.noteNodeVersion(frame.node_id, known->fw_version, clock_.millis());
-        char line[48];
-        std::snprintf(line, sizeof(line), "Firmware %s", known->fw_version);
-        logText(LogSource::Node, &frame.node_id, LogCategory::Firmware, LogLevel::Info, line);
+        if (known != nullptr && known->fw_version[0] != '\0') {
+          firmware_.noteNodeVersion(frame.node_id, known->fw_version, clock_.millis());
+          char line[48];
+          std::snprintf(line, sizeof(line), "Firmware %s", known->fw_version);
+          logText(LogSource::Node, &frame.node_id, LogCategory::Firmware, LogLevel::Info, line);
+        }
       }
+      continue;
+    }
+    if (frame.type == PacketType::Status) {
+      // Diagnostics only. Occupancy stays on the debounced mask from type 1/2.
+      if ((frame.flags & kStatusFlagRawValid) != 0) {
+        registry_.noteRawStatus(frame.node_id, frame.raw_mask, frame.occupy_count,
+                                frame.release_count);
+      }
+      registry_.noteContact(frame.node_id, rssi, clock_.millis(), frame.wifi_channel);
       continue;
     }
     if (frame.type == PacketType::Probe) {
@@ -343,6 +357,14 @@ void GatewayApplication::setSharedSecret(const char* secret) {
   }
   std::snprintf(config_.secret, sizeof(config_.secret), "%s", secret);
   persistGatewayConfig();
+}
+
+void GatewayApplication::forceLearn(bool enabled) {
+  if (enabled) {
+    learn_.start(clock_.millis());
+    return;
+  }
+  learn_.force(false);
 }
 
 void GatewayApplication::observeChannel(uint8_t channel, uint32_t now_ms) {

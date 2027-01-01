@@ -1,6 +1,6 @@
 # Funkmelder-Handbuch
 
-Stand: Firmware **v0.4.0**. Dieses Handbuch beschreibt den Betrieb. Die
+Stand: Firmware **v0.4.1**. Dieses Handbuch beschreibt den Betrieb. Die
 [Invarianten](invarianten.md) bleiben die festen Betriebsregeln, die
 [HTTP-Schnittstelle](api.md) die technische API.
 
@@ -130,15 +130,15 @@ und Steuerprogramm, beim Ethernet-Gateway ein LAN-Kabel.
 | Prüfung | `sha256sum -c SHA256SUMS.txt` aus dem GitHub-Release. |
 
 Release-Dateien von
-[v0.4.0](https://github.com/optonix/maerklin-funkmelder/releases/tag/v0.4.0):
+[v0.4.1](https://github.com/optonix/maerklin-funkmelder/releases/tag/v0.4.1):
 
-| Datei | Inhalt | Größe v0.4.0 |
+| Datei | Inhalt | Größe v0.4.1 |
 | --- | --- | ---: |
-| `funkmelder-gateway-esp32dev-v0.4.0-full.bin` | DevKitC, komplettes Image, Adresse 0. DIO, 40 MHz. | 1 305 280 |
-| `funkmelder-gateway-esp32dev-v0.4.0-ota.bin` | DevKitC, nur Anwendung, Adresse `0x10000`. | 1 239 744 |
-| `funkmelder-gateway-v0.4.0-full.bin` | WT32-ETH01, komplettes Image, Adresse 0. DIO, 80 MHz. | 1 340 320 |
-| `funkmelder-gateway-v0.4.0-ota.bin` | WT32-ETH01, nur Anwendung, Adresse `0x10000`. | 1 274 784 |
-| `funkmelder-node-v0.4.0.bin` | ESP8266 inkl. Bootloader, Adresse 0. Dieselbe Datei für Kabel und OTA. | 393 376 |
+| `funkmelder-gateway-esp32dev-v0.4.1-full.bin` | DevKitC, komplettes Image, Adresse 0. DIO, 40 MHz. | 1 306 688 |
+| `funkmelder-gateway-esp32dev-v0.4.1-ota.bin` | DevKitC, nur Anwendung, Adresse `0x10000`. | 1 241 152 |
+| `funkmelder-gateway-v0.4.1-full.bin` | WT32-ETH01, komplettes Image, Adresse 0. DIO, 80 MHz. | 1 341 712 |
+| `funkmelder-gateway-v0.4.1-ota.bin` | WT32-ETH01, nur Anwendung, Adresse `0x10000`. | 1 276 176 |
+| `funkmelder-node-v0.4.1.bin` | ESP8266 inkl. Bootloader, Adresse 0. Dieselbe Datei für Kabel und OTA. | 393 888 |
 | `SHA256SUMS.txt` | Prüfsummen der fünf Images. | |
 
 ### 2.3 Erstinbetriebnahme
@@ -159,13 +159,13 @@ Flash-Modus. Dieses Repo liefert keinen eigenen Web-Flasher.
 ```bash
 esptool --chip esp32 --port /dev/ttyUSB0 --baud 460800 \
   write-flash --flash-mode dio --flash-freq 40m --flash-size 4MB \
-  0x0 funkmelder-gateway-esp32dev-v0.4.0-full.bin
+  0x0 funkmelder-gateway-esp32dev-v0.4.1-full.bin
 ```
 
-Beim WT32-ETH01 `--flash-freq 80m` und `funkmelder-gateway-v0.4.0-full.bin`.
+Beim WT32-ETH01 `--flash-freq 80m` und `funkmelder-gateway-v0.4.1-full.bin`.
 
 Erwartet: das Gerät startet, die serielle Konsole (115200) zeigt
-`funkmelder gateway v0.4.0`.
+`funkmelder gateway v0.4.1`.
 
 Wenn nichts kommt: anderen USB-Port, 3,3-V-Pegel, Boot-Taste des DevKitC
 während des Flashens. Ein hängender OTA-Slot wird durch ein erneutes
@@ -247,13 +247,13 @@ Ohne RTS/DTR: GPIO0 beim Einschalten nach GND, danach Reset loslassen.
 ```bash
 esptool --chip esp8266 --port /dev/ttyUSB0 --baud 115200 \
   write-flash --flash-mode dio --flash-freq 40m --flash-size 4MB \
-  0x0 funkmelder-node-v0.4.0.bin
+  0x0 funkmelder-node-v0.4.1.bin
 ```
 
 Mit älterem `esptool.py` dieselben Werte, aber `write_flash` und Unterstriche
 in den Optionen.
 
-Erwartet: Konsole `funkmelder node v0.4.0`. Ein frischer Melder hat keine
+Erwartet: Konsole `funkmelder node v0.4.1`. Ein frischer Melder hat keine
 Gateway-MAC. Er sucht per Broadcast auf den Kanälen 1…13. Nach zwei
 erfolglosen Suchläufen öffnet er den Zugangspunkt `Funkmelder-XXXX`, Passwort
 `funkmelder`, `192.168.4.1`. Für die normale Bindung ist dieses Portal nicht
@@ -352,8 +352,22 @@ Detailseite eines Melders.
 
 ### Übersicht
 
-Karten mit Name, Ort, Lampen je Eingang, **RSSI in dBm** (letztes ESP-NOW-Paket),
-Spannung, Firmware, Alter und Gesundheit. Das Suchfeld filtert sofort.
+Karten mit Name, Ort, Lampen je Eingang, **Online** / **Verzögert** / **Offline**,
+„zuletzt gesehen vor …“, **RSSI in dBm**, Spannung, Firmware, Maske und **raw**.
+Oben steht, wie viele Melder online sind, zum Beispiel „4 von 4 Meldern online“.
+Das Suchfeld filtert sofort. Die Seite aktualisiert Alter und Online-Stand laufend.
+
+**Online** heißt: die letzte Meldung ist jünger als etwa 65 s (rund das Doppelte
+des Heartbeats von 30 s). **Verzögert** gilt bis etwa 130 s, danach **Offline**.
+Grün steht nur für Online. Ein gestrichelter Rand markiert Melder, die in den
+letzten 10 Minuten übernommen wurden.
+
+**raw** ist der ungefilterte Pin-Pegel (Bit 0 = K1, 1 = Pin LOW = belegt).
+Weicht raw von der Maske ab, läuft gerade die Entprellung oder die
+Abfallverzögerung von 1,5 s. Bleibt die Maske belegt und raw frei, hängt der
+Firmware-Zustand. Bleiben beide belegt, liegt der Eingang wirklich LOW.
+Melder vor v0.4.1 senden kein raw; dann steht „raw unbekannt“.
+Fehlen RSSI, Spannung oder Firmware noch, steht **unbekannt**.
 
 **Lücken** sind fehlende Sequenznummern in einem rollierenden Fenster von
 **einer Stunde** (`gaps`, sechs Abschnitte à 10 Minuten). `gaps_total` auf der
@@ -384,8 +398,9 @@ sofort und erneut auf den nächsten Heartbeat geschickt, höchstens 3 Minuten.
 ### Lernen
 
 Countdown der ersten 10 Minuten, **Einschalten** / **Ausschalten**, Kandidaten
-mit RSSI und **Übernehmen**. Frisch übernommene Melder bleiben 10 Minuten
-markiert.
+mit RSSI und **Übernehmen**. **Einschalten** öffnet das Fenster erneut für
+10 Minuten; danach endet das Lernen von selbst. Frisch übernommene Melder
+bleiben 10 Minuten mit einem gestrichelten Rand markiert.
 
 **Notfall-Übernahme starten** ist ein separates 10-Minuten-Fenster. Nur darin
 dürfen Melder im Notfallmodus dieses Gateway annehmen. Das normale Lernen tut
@@ -491,7 +506,9 @@ liegen, solange der Schreibvorgang nicht abgeschlossen wurde.
 v0.4.0 wechselt den ESP32-Core (Arduino-ESP32 3.3.12), nicht die
 Partitionstabelle. Ein OTA von v0.3.1 schreibt nur den App-Slot. Beide
 v0.4.0-OTA-Images passen in `0x140000` (1 310 720 Byte): DevKitC mit 70 976 Byte
-Luft, WT32-ETH01 mit 35 936 Byte. Ein Wechsel der Partitionstabelle wäre ohne
+Luft, WT32-ETH01 mit 35 936 Byte. Der Stand v0.4.1 in diesem Baum passt
+ebenfalls: DevKitC 1 241 152 Byte (69 568 Byte Luft), WT32-ETH01 1 276 176 Byte
+(34 544 Byte Luft), Melder 393 888 Byte. Ein Wechsel der Partitionstabelle wäre ohne
 Kabel-Flash nicht möglich.
 
 Ein Rücksprung per OTA auf ein älteres App-Image ist kein unterstützter Weg:
@@ -638,6 +655,7 @@ ist, sendet das Gateway beide Installationskennungen.
 | AdoptRequest | 9 | Melder im Notfallmodus |
 | KeyOffer | 10 | 72 Byte, neuer Schlüssel, mit SHA-256 aus beiden MACs verschleiert |
 | KeyCommand | 11 | 72 Byte, Befehle 4 vormerken, 5 bestätigen, 6 zurücksetzen |
+| Status | 12 | Melder ab v0.4.1, gleiche 24 Byte. Byte 14 ist der Rohpegel, Byte 16 der Belegen-Zähler, Byte 18 der Frei-Zähler. Ältere Gateways verwerfen den Typ. |
 
 **Normalbetrieb ist Broadcast plus Ack der Anwendung.** Der Build setzt
 `FUNKMELDER_NODE_BROADCAST_DEFAULT`. Occupancy, Heartbeat und Info gehen an

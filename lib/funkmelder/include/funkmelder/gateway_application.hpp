@@ -36,7 +36,7 @@ public:
   void setSharedSecret(const char* secret);
   void observeChannel(uint8_t channel, uint32_t now_ms);
   void startLearnWindow(uint32_t now_ms) { learn_.start(now_ms); }
-  void forceLearn(bool enabled) { learn_.force(enabled); }
+  void forceLearn(bool enabled);
   bool learnEnabled(uint32_t now_ms) const { return learn_.enabled(now_ms); }
   uint32_t learnRemainingMs(uint32_t now_ms) const { return learn_.remainingMs(now_ms); }
   void startAdoptWindow(uint32_t now_ms);

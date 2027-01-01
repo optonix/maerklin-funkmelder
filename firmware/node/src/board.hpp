@@ -45,6 +45,9 @@ public:
   }
   void read(bool level_high[kMaxChannels]) override {
     for (uint8_t i = 0; i < kMaxChannels; ++i) {
+      // Light-sleep GPIO wakeup can leave the pad in a state where the next
+      // read stays low. Re-assert INPUT before every sample.
+      pinMode(kContactGpios[i], INPUT);
       level_high[i] = digitalRead(kContactGpios[i]) == HIGH;
     }
   }
@@ -86,6 +89,7 @@ public:
     wifi_fpm_close();
     if (armed_gpio) {
       gpio_pin_wakeup_disable();
+      pinMode(wakeup_gpio, INPUT);
     }
     clock_.noteSleep(duration_ms, before, ::millis());
   }

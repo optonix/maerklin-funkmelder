@@ -98,11 +98,27 @@ NodeDecision NodeController::tick(uint32_t now_ms, const bool raw_high[kMaxChann
     heartbeat_.applyMacBootOffset(self_, now_ms);
   }
 
+  uint8_t raw_mask = 0;
   for (uint8_t i = 0; i < config_.channel_count; ++i) {
     const bool raw_occupied = !raw_high[i];
-    channels_[i].update(now_ms, raw_occupied);
+    if (raw_occupied) {
+      raw_mask = static_cast<uint8_t>(raw_mask | (1u << i));
+    }
+    const bool was_occupied = channels_[i].stable();
+    if (channels_[i].update(now_ms, raw_occupied)) {
+      if (!was_occupied && channels_[i].stable()) {
+        if (occupy_count_ < 0xFFFF) {
+          ++occupy_count_;
+        }
+      } else if (was_occupied && !channels_[i].stable()) {
+        if (release_count_ < 0xFFFF) {
+          ++release_count_;
+        }
+      }
+    }
     state_.setChannel(i, channels_[i].stable());
   }
+  raw_mask_ = raw_mask;
 
   const bool boot_done = static_cast<uint32_t>(now_ms - boot_ms_) >= config_.debounce_ms;
   if (!boot_done) {

@@ -236,9 +236,12 @@ bool writeNodeArray(const NodeRegistry& registry, uint8_t gateway_channel, uint3
     }
     char mac[18];
     formatMac(node->mac, mac, sizeof(mac));
-    const uint32_t age =
-        node->last_seen_ms == 0 ? 0 : static_cast<uint32_t>(now_ms - node->last_seen_ms);
-    const int mismatch = node->last_wifi_channel != 0 && node->last_wifi_channel != gateway_channel;
+    const bool seen = node->last_seen_ms != 0;
+    const uint32_t age = seen ? static_cast<uint32_t>(now_ms - node->last_seen_ms) : 0;
+    const bool gateway_channel_ok = gateway_channel >= 1 && gateway_channel <= 13;
+    const bool node_channel_ok = node->last_wifi_channel >= 1 && node->last_wifi_channel <= 13;
+    const int mismatch =
+        gateway_channel_ok && node_channel_ok && node->last_wifi_channel != gateway_channel;
     char name[48];
     char note[64];
     char fw[24];
@@ -252,20 +255,24 @@ bool writeNodeArray(const NodeRegistry& registry, uint8_t gateway_channel, uint3
     const char* health_name = health == NodeHealth::Ok     ? "ok"
                               : health == NodeHealth::Gaps ? "gaps"
                                                            : "stale";
+    const bool learned = node->learned_ms != 0;
     const uint32_t learned_age =
-        node->learned_ms == 0 ? 0 : static_cast<uint32_t>(now_ms - node->learned_ms);
-    char item[420];
+        learned ? static_cast<uint32_t>(now_ms - node->learned_ms) : 0;
+    char item[640];
     const int n = std::snprintf(
         item, sizeof(item),
         "%s{\"mac\":\"%s\",\"name\":\"%s\",\"note\":\"%s\",\"fw\":\"%s\",\"base\":%u,\"channels\":%"
         "u,"
-        "\"mask\":%u,\"rssi\":%d,\"gaps\":%u,\"gaps_total\":%u,\"vcc_mv\":%u,\"wifi_channel\":%u,"
-        "\"channel_mismatch\":%s,\"age_ms\":%lu,\"learned_age_ms\":%lu,\"health\":\"%s\"}",
+        "\"mask\":%u,\"raw\":%u,\"raw_valid\":%s,\"occupy_n\":%u,\"release_n\":%u,\"seen\":%s,"
+        "\"rssi\":%d,\"gaps\":%u,\"gaps_total\":%u,\"vcc_mv\":%u,\"wifi_channel\":%u,"
+        "\"channel_mismatch\":%s,\"age_ms\":%lu,\"learned\":%s,\"learned_age_ms\":%lu,\"health\":\"%"
+        "s\"}",
         first ? "" : ",", mac, name, note, fw, node->base_address, node->channel_count,
-        node->last_mask, node->last_rssi, gaps_hour, node->gap_count_total, node->vcc_mv,
-        node->last_wifi_channel,
-        mismatch ? "true" : "false", static_cast<unsigned long>(age),
-        static_cast<unsigned long>(node->learned_ms == 0 ? 0 : learned_age), health_name);
+        node->last_mask, node->raw_mask, node->raw_valid ? "true" : "false", node->occupy_count,
+        node->release_count, seen ? "true" : "false", node->last_rssi, gaps_hour,
+        node->gap_count_total, node->vcc_mv, node->last_wifi_channel, mismatch ? "true" : "false",
+        static_cast<unsigned long>(age), learned ? "true" : "false",
+        static_cast<unsigned long>(learned_age), health_name);
     if (!snprintfFits(n, sizeof(item)) || !appendRaw(out, cap, used, item)) {
       return false;
     }
@@ -380,7 +387,7 @@ NodeHealth nodeHealth(const NodeRecord& node, uint32_t now_ms, uint32_t stale_af
   if (gaps > 0) {
     return NodeHealth::Gaps;
   }
-  if (node.last_seen_ms != 0 &&
+  if (node.last_seen_ms == 0 ||
       static_cast<uint32_t>(now_ms - node.last_seen_ms) > stale_after_ms) {
     return NodeHealth::Stale;
   }

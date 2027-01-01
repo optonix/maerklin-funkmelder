@@ -81,7 +81,11 @@ class LearnGate {
 public:
   static constexpr uint32_t kDefaultOpenMs = 10 * 60 * 1000;
   void start(uint32_t now_ms, uint32_t open_ms = kDefaultOpenMs) {
-    open_until_ms_ = now_ms + open_ms;
+    override_ = false;
+    forced_on_ = false;
+    started_ = true;
+    start_ms_ = now_ms;
+    open_ms_ = open_ms == 0 ? kDefaultOpenMs : open_ms;
   }
   void force(bool enabled) {
     override_ = true;
@@ -89,16 +93,29 @@ public:
   }
   void clearForce() { override_ = false; }
   bool forced() const { return override_; }
-  bool enabled(uint32_t now_ms) const { return override_ ? forced_on_ : now_ms < open_until_ms_; }
+  bool enabled(uint32_t now_ms) const {
+    if (override_) {
+      return forced_on_;
+    }
+    if (!started_) {
+      return false;
+    }
+    return static_cast<uint32_t>(now_ms - start_ms_) < open_ms_;
+  }
   uint32_t remainingMs(uint32_t now_ms) const {
     if (override_) {
-      return forced_on_ ? 0xffffffffu : 0;
+      return forced_on_ ? open_ms_ : 0;
     }
-    return now_ms < open_until_ms_ ? open_until_ms_ - now_ms : 0;
+    if (!enabled(now_ms)) {
+      return 0;
+    }
+    return open_ms_ - static_cast<uint32_t>(now_ms - start_ms_);
   }
 
 private:
-  uint32_t open_until_ms_ = kDefaultOpenMs;
+  uint32_t start_ms_ = 0;
+  uint32_t open_ms_ = kDefaultOpenMs;
+  bool started_ = false;
   bool override_ = false;
   bool forced_on_ = false;
 };
