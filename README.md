@@ -39,7 +39,7 @@ flowchart LR
 
 Standard-Gateway ist ein ESP32-DevKitC im Heim-WLAN (`gateway_esp32dev`). Das
 WT32-ETH01 mit Ethernet bleibt als Umgebung `gateway` baubar. Firmware-Images:
-[Release v0.4.0](https://github.com/optonix/maerklin-funkmelder/releases/tag/v0.4.0).
+[Release v0.4.1](https://github.com/optonix/maerklin-funkmelder/releases/tag/v0.4.1).
 
 ## Weitere Dokumente
 

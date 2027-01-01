@@ -130,15 +130,15 @@ und Steuerprogramm, beim Ethernet-Gateway ein LAN-Kabel.
 | Prüfung | `sha256sum -c SHA256SUMS.txt` aus dem GitHub-Release. |
 
 Release-Dateien von
-[v0.4.0](https://github.com/optonix/maerklin-funkmelder/releases/tag/v0.4.0):
+[v0.4.1](https://github.com/optonix/maerklin-funkmelder/releases/tag/v0.4.1):
 
-| Datei | Inhalt | Größe v0.4.0 |
+| Datei | Inhalt | Größe v0.4.1 |
 | --- | --- | ---: |
-| `funkmelder-gateway-esp32dev-v0.4.0-full.bin` | DevKitC, komplettes Image, Adresse 0. DIO, 40 MHz. | 1 305 280 |
-| `funkmelder-gateway-esp32dev-v0.4.0-ota.bin` | DevKitC, nur Anwendung, Adresse `0x10000`. | 1 239 744 |
-| `funkmelder-gateway-v0.4.0-full.bin` | WT32-ETH01, komplettes Image, Adresse 0. DIO, 80 MHz. | 1 340 320 |
-| `funkmelder-gateway-v0.4.0-ota.bin` | WT32-ETH01, nur Anwendung, Adresse `0x10000`. | 1 274 784 |
-| `funkmelder-node-v0.4.0.bin` | ESP8266 inkl. Bootloader, Adresse 0. Dieselbe Datei für Kabel und OTA. | 393 376 |
+| `funkmelder-gateway-esp32dev-v0.4.1-full.bin` | DevKitC, komplettes Image, Adresse 0. DIO, 40 MHz. | 1 306 688 |
+| `funkmelder-gateway-esp32dev-v0.4.1-ota.bin` | DevKitC, nur Anwendung, Adresse `0x10000`. | 1 241 152 |
+| `funkmelder-gateway-v0.4.1-full.bin` | WT32-ETH01, komplettes Image, Adresse 0. DIO, 80 MHz. | 1 341 712 |
+| `funkmelder-gateway-v0.4.1-ota.bin` | WT32-ETH01, nur Anwendung, Adresse `0x10000`. | 1 276 176 |
+| `funkmelder-node-v0.4.1.bin` | ESP8266 inkl. Bootloader, Adresse 0. Dieselbe Datei für Kabel und OTA. | 393 888 |
 | `SHA256SUMS.txt` | Prüfsummen der fünf Images. | |
 
 ### 2.3 Erstinbetriebnahme
@@ -159,13 +159,13 @@ Flash-Modus. Dieses Repo liefert keinen eigenen Web-Flasher.
 ```bash
 esptool --chip esp32 --port /dev/ttyUSB0 --baud 460800 \
   write-flash --flash-mode dio --flash-freq 40m --flash-size 4MB \
-  0x0 funkmelder-gateway-esp32dev-v0.4.0-full.bin
+  0x0 funkmelder-gateway-esp32dev-v0.4.1-full.bin
 ```
 
-Beim WT32-ETH01 `--flash-freq 80m` und `funkmelder-gateway-v0.4.0-full.bin`.
+Beim WT32-ETH01 `--flash-freq 80m` und `funkmelder-gateway-v0.4.1-full.bin`.
 
 Erwartet: das Gerät startet, die serielle Konsole (115200) zeigt
-`funkmelder gateway v0.4.0`.
+`funkmelder gateway v0.4.1`.
 
 Wenn nichts kommt: anderen USB-Port, 3,3-V-Pegel, Boot-Taste des DevKitC
 während des Flashens. Ein hängender OTA-Slot wird durch ein erneutes
@@ -247,13 +247,13 @@ Ohne RTS/DTR: GPIO0 beim Einschalten nach GND, danach Reset loslassen.
 ```bash
 esptool --chip esp8266 --port /dev/ttyUSB0 --baud 115200 \
   write-flash --flash-mode dio --flash-freq 40m --flash-size 4MB \
-  0x0 funkmelder-node-v0.4.0.bin
+  0x0 funkmelder-node-v0.4.1.bin
 ```
 
 Mit älterem `esptool.py` dieselben Werte, aber `write_flash` und Unterstriche
 in den Optionen.
 
-Erwartet: Konsole `funkmelder node v0.4.0`. Ein frischer Melder hat keine
+Erwartet: Konsole `funkmelder node v0.4.1`. Ein frischer Melder hat keine
 Gateway-MAC. Er sucht per Broadcast auf den Kanälen 1…13. Nach zwei
 erfolglosen Suchläufen öffnet er den Zugangspunkt `Funkmelder-XXXX`, Passwort
 `funkmelder`, `192.168.4.1`. Für die normale Bindung ist dieses Portal nicht
